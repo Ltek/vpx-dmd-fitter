@@ -1,5 +1,10 @@
 # Changelog
 
+## v2026.12.24.10
+
+- **Fixed: the page did nothing in 2026.12.24.9** (the folders stayed empty and Scan did not react): its script stopped at start, because the new popup code ran before a helper it uses was defined. Every build now runs the page's script in a stand-in browser first (`tools/page-test.mjs`): it must start, fill in the settings and send a scan, or the build stops.
+- The page's title bar shows the LTek logo to the left of **VPX DMD Fitter** (it links to LTek on GitHub) and the version right after the title.
+
 ## v2026.12.24.9
 
 - **Place the DMD by hand in the large picture** (click a table's picture):

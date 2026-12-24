@@ -7,3 +7,5 @@ _previous/
 *.part
 dmd-fitter-report*.csv
 dmd-fitter-preview/
+dmd-fitter-adjust.json
+build-page.js
