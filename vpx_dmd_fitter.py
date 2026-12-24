@@ -53,15 +53,63 @@ DMD_LINE = re.compile(r"^(?P<k>\s*ScoreView\.DMD\s*=\s*)(?P<v>[^;#\r\n]*?)(?P<re
 
 # --------------------------------------------------------------------------- finding things
 
-def find_ffmpeg(explicit: str = "") -> str:
-    names = ["ffmpeg.exe", "ffmpeg"]
+SKIP_DIRS = {"tables", "medias", "popmedia", "media", "roms", "pupvideos", "altsound", "altcolor", "backglass", "backglasses", "nvram",
+              "user", "scripts", "music", "cache", "_previous", "_update", ".git", "node_modules", "$recycle.bin", "windows"}
+
+
+def search_ffmpeg(roots: list[Path], max_depth: int = 5) -> str:
+    """The first ``ffmpeg.exe`` found under ``roots`` (a depth-limited walk that skips the big table and media folders)."""
+
+    names = {"ffmpeg.exe", "ffmpeg"}
+    seen: set[str] = set()
+    for root in roots:
+        if not root or str(root) in seen or not root.is_dir():
+            continue
+        seen.add(str(root))
+        stack: list[tuple[Path, int]] = [(root, 0)]
+        while stack:
+            folder, depth = stack.pop()
+            try:
+                entries = list(os.scandir(folder))
+            except OSError:
+                continue
+            for e in entries:
+                try:
+                    if e.is_file() and e.name.casefold() in names:
+                        return e.path
+                except OSError:
+                    continue
+            if depth < max_depth:
+                for e in entries:
+                    try:
+                        if e.is_dir(follow_symlinks=False) and e.name.casefold() not in SKIP_DIRS:
+                            stack.append((Path(e.path), depth + 1))
+                    except OSError:
+                        continue
+    return ""
+
+
+def find_ffmpeg(explicit: str = "", tables: Path | None = None) -> str:
+    """``--ffmpeg``, then ``tools\\ffmpeg.exe`` next to the app, then PATH, then a search of the vPin's folders
+    (PinUP Popper installs one, its place depends on the version), then the usual program folders."""
+
     cands = [explicit] if explicit else []
-    cands += [str(HERE / "tools" / n) for n in names] + [str(HERE / n) for n in names]
-    cands += [r"C:\vPinball\PinUPSystem\Recordings\ffmpeg.exe", r"C:\vPinball\PinUPSystem\Launch\ffmpeg.exe"]
+    cands += [str(HERE / "tools" / "ffmpeg.exe"), str(HERE / "ffmpeg.exe")]
     for c in cands:
         if c and Path(c).is_file():
             return c
-    return shutil.which("ffmpeg") or ""
+    on_path = shutil.which("ffmpeg")
+    if on_path:
+        return on_path
+    roots: list[Path] = []
+    if tables is not None:
+        roots += [tables.parent.parent / "PinUPSystem", tables.parent.parent, tables.parent]
+    roots += [Path(r"C:\vPinball\PinUPSystem"), Path(r"C:\vPinball"), Path(r"C:\ffmpeg"), Path(r"C:\Tools")]
+    for env in ("ProgramFiles", "ProgramFiles(x86)", "ProgramData"):
+        if os.environ.get(env):
+            roots.append(Path(os.environ[env]))
+    roots.append(HERE)
+    return search_ffmpeg(roots)
 
 
 def scoreview_media(folder: Path) -> Path | None:
@@ -151,11 +199,12 @@ def preview(path: Path, gray: bytes, box: dict[str, Any] | None, rect: list[int]
 
 # --------------------------------------------------------------------------- plan
 
-def plan(tables: Path, a: argparse.Namespace, ffmpeg: str, prev_dir: Path | None) -> list[dict[str, Any]]:
+def plan(tables: Path, a: argparse.Namespace, ffmpeg: str, prev_dir: Path | None, progress: Any = None) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
-    for folder in sorted(p for p in tables.iterdir() if p.is_dir()):
-        if a.only and not any(o.casefold() in folder.name.casefold() for o in a.only):
-            continue
+    folders = [p for p in sorted(tables.iterdir()) if p.is_dir() and (not a.only or any(o.casefold() in p.name.casefold() for o in a.only))]
+    for n, folder in enumerate(folders, 1):
+        if progress is not None:
+            progress(n, len(folders), folder.name)
         media = scoreview_media(folder)
         row: dict[str, Any] = {"table": folder.name, "folder": str(folder), "media": media.name if media else "", "box": None, "new": None,
                                "do": False, "note": "", "now_ini": "", "now_pup": ""}
@@ -364,7 +413,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--min-sides", type=int, default=3, help="apply only boxes closed by a frame on at least this many sides (default 3)")
     ap.add_argument("--force", action="store_true", help="apply boxes with fewer closed sides too")
     ap.add_argument("--only", action="append", default=[], help="only tables whose folder name contains this (repeatable)")
-    ap.add_argument("--ffmpeg", default="", help="path to ffmpeg (default: tools\\ffmpeg.exe, PinUPSystem\\Recordings, PATH)")
+    ap.add_argument("--ffmpeg", default="", help="path to ffmpeg (default: it is searched for: tools folder, PATH, the vPin's folders)")
     ap.add_argument("--launch", action="store_true", help="start the one table named by --only in VPX 10.9 (after --apply, to look at the result)")
     ap.add_argument("--list", action="store_true", help="list the table folders (those matching --only)")
     ap.add_argument("--vpx-root", default="", help="the VPX 10.9 folder (default: the folder above --tables)")
@@ -402,11 +451,20 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if a.launch and not a.apply:
         return launch(tables, a.only, a.vpx_root)
-    ffmpeg = find_ffmpeg(a.ffmpeg)
+    print(f"VPX DMD Fitter {VERSION}", flush=True)
+    print("Looking for ffmpeg ...", flush=True)
+    ffmpeg = find_ffmpeg(a.ffmpeg, tables)
     if not ffmpeg:
-        print("ffmpeg was not found. Put ffmpeg.exe in the tools folder next to this app, or give --ffmpeg.", file=sys.stderr)
+        print("ffmpeg was not found anywhere. Put ffmpeg.exe in the tools folder next to this app, or give --ffmpeg <path>.", file=sys.stderr)
+        return 3
+    print(f"ffmpeg: {ffmpeg}", flush=True)
     prev = HERE / "dmd-fitter-preview"
-    rows = plan(tables, a, ffmpeg, prev)
+
+    def progress(n: int, total: int, name: str) -> None:
+        print(f"[{n}/{total}] {name[:70]}", flush=True)
+
+    rows = plan(tables, a, ffmpeg, prev, progress)
+    print(flush=True)
     todo = [r for r in rows if r["do"]]
     for r in rows:
         cur = r["now_pup"] or r["now_ini"] or "-"
@@ -442,6 +500,21 @@ def self_test() -> None:
     assert out.endswith(b"[Plugin.MediaLoop]\r\nScoreView.DMD = 5,6,7,8\r\n") and out.startswith(b"[A]\r\nx=1\r\n"), out
     pup = b'{\r\n "Displays": [\r\n  {\r\n   "Target": "ScoreView",\r\n   "X": 1,\r\n   "Y": 2,\r\n   "W": 3,\r\n   "H": 4\r\n  }\r\n ]\r\n}\r\n'
     assert b'"X": 5' in set_pup_rect(pup, [5, 6, 7, 8]) and b'"H": 8' in set_pup_rect(pup, [5, 6, 7, 8]) and b"\r\n" in set_pup_rect(pup, [5, 6, 7, 8])
+
+    # finding ffmpeg: a depth-limited search that skips the big folders
+    with tempfile.TemporaryDirectory() as td:
+        r = Path(td) / "vPinball"
+        (r / "PinUPSystem" / "Launch" / "bin").mkdir(parents=True)
+        (r / "PinUPSystem" / "Launch" / "bin" / "ffmpeg.exe").write_bytes(b"x")
+        (r / "VPinballX" / "Tables" / "T" / "tools").mkdir(parents=True)
+        (r / "VPinballX" / "Tables" / "T" / "tools" / "ffmpeg.exe").write_bytes(b"decoy")
+        got = search_ffmpeg([r])
+        assert got.endswith(os.path.join("Launch", "bin", "ffmpeg.exe")), got  # not the one inside a Tables folder
+        assert search_ffmpeg([r / "VPinballX"]) == "" and search_ffmpeg([Path(td) / "nowhere"]) == ""
+        deep = r / "a" / "b" / "c" / "d" / "e" / "f" / "g"
+        deep.mkdir(parents=True)
+        (deep / "ffmpeg.exe").write_bytes(b"x")
+        assert search_ffmpeg([r / "a"], max_depth=5) == "" and search_ffmpeg([r / "a"], max_depth=7)
 
     # launching: the command Popper's script would run, and the refusals
     with tempfile.TemporaryDirectory() as td:

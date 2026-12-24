@@ -47,7 +47,7 @@ run_fitter.bat --only "Cirqus" --apply --launch    apply, then start it
 
 `--launch` starts the one table you name with VPX 10.9 the way Popper's launch script does (the Unified install's settings folder, `-LessCPUThreads`, `-play`). Popper itself does not start. It looks for VPX in the folder above `--tables` (`--vpx-root` to change).
 
-It needs **ffmpeg**: it finds `tools\ffmpeg.exe`, `PinUPSystem\Recordings\ffmpeg.exe` (PinUP Popper ships one), or one on `PATH`; or give `--ffmpeg <path>`.
+It needs **ffmpeg**, and finds it by itself: `tools\ffmpeg.exe` next to the app, `PATH`, then a search of the vPin's folders (PinUP Popper installs a copy under `PinUPSystem`). It prints which one it uses; give `--ffmpeg <path>` to choose another.
 
 By default it reads `C:\vPinball\VPinballX\Tables` (`--tables` to change) and a 1280x720 DMD screen (`--screen`).
 

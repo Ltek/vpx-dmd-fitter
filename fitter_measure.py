@@ -33,10 +33,10 @@ def grab_gray(
     runner = run or subprocess.run
     best: bytearray | None = None
     for t in times:
-        cmd = [ffmpeg, "-v", "error", "-ss", str(t), "-i", media, "-frames:v", "1",
+        cmd = [ffmpeg, "-nostdin", "-v", "error", "-ss", str(t), "-i", media, "-frames:v", "1",
                "-vf", f"scale={w}:{h}:flags=area", "-pix_fmt", "gray", "-f", "rawvideo", "-"]
         try:
-            res = runner(cmd, capture_output=True, timeout=60)
+            res = runner(cmd, capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
         except (OSError, subprocess.SubprocessError):
             continue
         data = getattr(res, "stdout", b"") or b""
