@@ -32,6 +32,24 @@ from fitter_version import VERSION
 
 LOGO_PNG_B64 = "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"  # LTek's logo, 80 x 80 (the same as the VPX Migration Wizard's)
 OVS_HTML = '<div class="ov box"></div><div class="ov blue popper"></div><div class="ov purple vpx"></div>'
+APP_SETTINGS = "dmd-fitter-settings.json"  # next to the app: settings kept between runs (the folder ZIPs are saved to)
+
+
+def load_app_settings() -> dict[str, Any]:
+    try:
+        d = json.loads((core.HERE / APP_SETTINGS).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return d if isinstance(d, dict) else {}
+
+
+def save_app_settings(d: dict[str, Any]) -> None:
+    try:
+        (core.HERE / APP_SETTINGS).write_text(json.dumps(d, indent=1), encoding="utf-8")
+    except OSError:
+        pass
+
+
 IDLE_STOP = 180  # seconds (browsers slow the timers of a background tab to about one a minute) without a ping from the page (and nothing running) before the server stops
 
 
@@ -47,6 +65,7 @@ class State:
         self.restart = False
         self.update: dict[str, Any] | None = None
         a.table_settings = core.load_table_settings()
+        self.app = load_app_settings()
         if not getattr(a, "adjust", None):
             a.adjust = [0, 0, 0, 0]
 
@@ -65,6 +84,7 @@ class State:
             "ffmpeg": ff or a.ffmpeg, "ffmpeg_ok": bool(ff),
             "screen": f"{a.screen[0]}x{a.screen[1]}", "aspect": a.aspect or "", "adjust": core.global_sides(a), "force": bool(a.force),
             "vpx_root": a.vpx_root,
+            "save_dir": self.app.get("save_dir", ""), "save_dir_ok": bool(self.app.get("save_dir")) and Path(self.app.get("save_dir", "")).is_dir(),
         }
 
 
@@ -114,6 +134,9 @@ def _apply_settings(st: State, body: dict[str, Any]) -> None:
                     r["new"] = core.new_rect(r, a)
     if "force" in body:
         a.force = bool(body["force"])
+    if "save_dir" in body:
+        st.app["save_dir"] = str(body["save_dir"] or "").strip()
+        save_app_settings(st.app)
 
 
 def _scan(st: State, only: list[str], new: bool = False) -> None:
@@ -231,6 +254,17 @@ def handle(st: State, path: str, body: dict[str, Any]) -> dict[str, Any]:
         only = [str(x) for x in (body.get("only") or []) if str(x).strip()]
         threading.Thread(target=_scan, args=(st, only, bool(body.get("new"))), daemon=True).start()
         return {"ok": True}
+    if path == "/api/export-save":
+        # the ZIP written into the folder chosen under Folders and options (a browser always uses its own Downloads)
+        sd = str(st.app.get("save_dir") or "").strip()
+        folder = Path(sd)
+        if not sd or not folder.is_dir():
+            raise ValueError("Set the folder to save ZIPs to (under Folders and options) first, or leave it empty to download them.")
+        names = body.get("tables")
+        name, data = export_zip(st, [str(x) for x in names] if isinstance(names, list) else None)
+        out = folder / name
+        out.write_bytes(data)
+        return {"path": str(out), "size": len(data)}
     if path in ("/api/nudge", "/api/table"):
         # one table's own settings: "adj" (each edge), "manual" (a box placed by hand, or null to go back to the
         # detected one), "method" (how to detect it: re-detects that table)
@@ -478,6 +512,7 @@ input[type=color]{width:26px;height:20px;padding:0;border:1px solid var(--border
 </style></head><body>
 <header><div class="brand"><a href="https://github.com/Ltek" target="_blank" rel="noopener" title="LTek on GitHub"><img class="logo" alt="LTek" width="40" height="40" src="data:image/png;base64,__LOGO__"></a>
 <h1>VPX DMD Fitter</h1><span id="ver">v__VERSION__</span></div><span id="upd" class="small"></span>
+<button id="chk-btn" title="Look on GitHub for a newer version now">Check for update</button>
 <button id="upd-btn" style="display:none">Update &amp; restart</button>
 <button id="stop-btn" title="Stop the app (it also stops by itself a few minutes after you close this page)">Stop</button></header>
 <main>
@@ -489,6 +524,7 @@ input[type=color]{width:26px;height:20px;padding:0;border:1px solid var(--border
   <label>DMD screen's top-left on the desktop (X,Y) <input type="text" id="s-origin"><span id="ok-origin" class="small"></span></label>
   <label>ffmpeg <input type="text" id="s-ffmpeg"><span id="ok-ffmpeg" class="small"></span></label>
   <label>DMD screen size <input type="text" id="s-screen" placeholder="1280x720"></label>
+  <label>Save ZIPs to this folder (empty: your browser's Downloads) <input type="text" id="s-savedir" placeholder="C:\\vPinball"><span id="ok-savedir" class="small"></span></label>
   <label>Move every DMD's edges out by (pixels; negative: in)
    <span class="sides"><span>Top <input type="number" id="g-0" value="0"></span><span>Right <input type="number" id="g-1" value="0"></span>
    <span>Bottom <input type="number" id="g-2" value="0"></span><span>Left <input type="number" id="g-3" value="0"></span></span></label>
@@ -708,11 +744,13 @@ async function api(path, body) {
 function banner(msg, kind) { $('banner').innerHTML = msg ? `<div class="${kind || ''}">${esc(msg)}</div>` : ''; }
 async function guard(fn) { try { await fn(); } catch (e) { banner(e.message, 'err'); } }
 function settingsFromPage() {
-  return {tables:$('s-tables').value, dmddevice:$('s-dmddevice').value, origin:$('s-origin').value, ffmpeg:$('s-ffmpeg').value,
+  return {tables:$('s-tables').value, dmddevice:$('s-dmddevice').value, origin:$('s-origin').value, ffmpeg:$('s-ffmpeg').value, save_dir:$('s-savedir').value,
           screen:$('s-screen').value, adjust:[0,1,2,3].map(i => parseInt($('g-' + i).value || '0', 10)), aspect:$('s-keep4').checked ? '4' : '', force:$('s-force').checked};
 }
 function fillSettings(s) {
   const put = (id, v) => { if (document.activeElement !== $(id)) $(id).value = v ?? ''; };
+  put('s-savedir', s.save_dir);
+  $('ok-savedir').innerHTML = !s.save_dir ? '<span class="muted">ZIPs go to your browser\'s Downloads</span>' : s.save_dir_ok ? '<span class="ok">\u2713 ZIPs are saved here</span>' : '<span class="warn">this folder does not exist</span>';
   put('s-tables', s.tables); put('s-dmddevice', s.dmddevice); put('s-origin', s.origin); put('s-ffmpeg', s.ffmpeg); put('s-screen', s.screen);
   (s.adjust || [0,0,0,0]).forEach((v, i) => put('g-' + i, v)); $('s-keep4').checked = !!s.aspect; $('s-force').checked = !!s.force;
   const mark = (id, ok, good, bad) => $(id).innerHTML = ok ? `<span class="ok">\u2713 ${good}</span>` : `<span class="warn">${bad}</span>`;
@@ -726,6 +764,7 @@ function drawRows() {
   if (!SEEN) { rows.forEach(r => { if (r.do) TICK.add(r.table); }); SEEN = true; }
   BYNAME = {}; rows.forEach(r => BYNAME[r.table] = r); GLOBAL = (S.settings.adjust || [0,0,0,0]).slice();
   $('dl').href = '/api/export.zip?t=' + encodeURIComponent(TOKEN);
+  $('dl').onclick = e => { if (S.settings.save_dir) { e.preventDefault(); saveOrDownload(null); } };
   const n = k => rows.filter(r => groups(r) === k).length;
   const P = [['look','Need a look',n('look')],['clear','Clear boxes',n('clear')],['applied','Fixed',n('applied')],['same','Already right',n('same')],['none','No box',n('none')],['all','All',rows.length]];
   if (!P.some(([k,,c]) => k === F && (c || k === 'all'))) F = n('look') ? 'look' : 'clear';
@@ -782,11 +821,20 @@ $('scan').onclick = () => guard(() => scan(''));
 $('scan-new').onclick = () => guard(() => scan('', true));
 $('scan-only').onclick = () => guard(() => { const o = $('only').value.trim(); if (!o) throw new Error('Type part of a table name first.'); return scan(o); });
 $('only').onkeydown = e => { if (e.key === 'Enter') $('scan-only').click(); };
-['s-tables','s-dmddevice','s-origin','s-ffmpeg','s-screen'].forEach(id => $(id).onchange = () => guard(async () => { const r = await api('/api/settings', settingsFromPage()); fillSettings(r.settings); }));
+['s-tables','s-dmddevice','s-origin','s-ffmpeg','s-screen','s-savedir'].forEach(id => $(id).onchange = () => guard(async () => { const r = await api('/api/settings', settingsFromPage()); fillSettings(r.settings); }));
 [0,1,2,3].forEach(i => $('g-' + i).oninput = () => { GLOBAL = settingsFromPage().adjust; liveAll(); clearTimeout(GT); GT = setTimeout(() => guard(async () => { await api('/api/settings', settingsFromPage()); await refresh(); }), 500); });
 ['s-keep4','s-force'].forEach(id => $(id).onchange = () => guard(async () => { const r = await api('/api/settings', settingsFromPage()); fillSettings(r.settings); banner('Scan again to see the change.', ''); }));
-function downloadTables(names) {
+async function saveOrDownload(names) {  // names: null = everything
+  if (S && S.settings && S.settings.save_dir) {
+    await guard(async () => { banner('Saving the ZIP ...'); const r = await api('/api/export-save', {tables: names});
+      banner(`Saved ${r.path} (${Math.round(r.size / 1024)} KB).`, 'ok'); });
+    return true;
+  }
+  return false;
+}
+async function downloadTables(names) {
   if (!names.length) { banner('Tick the tables to send first.', 'warn'); return; }
+  if (await saveOrDownload(names)) return;
   const a = document.createElement('a');
   a.href = '/api/export.zip?t=' + encodeURIComponent(TOKEN) + '&tables=' + encodeURIComponent(JSON.stringify(names));
   a.download = ''; document.body.appendChild(a); a.click(); a.remove();
@@ -802,13 +850,18 @@ $('undo').onclick = () => guard(async () => {
   if (!confirm(`Put back what this app changed for ${TICK.size} table(s)?`)) return;
   const r = await api('/api/undo', {tables:[...TICK]}); banner(r.message + ' Scan them again to see the positions now.', 'ok');
 });
-async function checkUpdate() {
+async function checkUpdate(byHand) {
   try {
+    if (byHand) { $('chk-btn').disabled = true; $('upd').innerHTML = '<span class="muted">checking GitHub ...</span>'; }
     const u = await api('/api/update-check');
+    if (byHand && u.status === 'current') banner(u.text, 'ok');
+    if (byHand && u.status === 'error') banner(u.text, 'warn');
     $('upd').innerHTML = u.status === 'newer' ? `<span class="warn">${esc(u.text)}</span>` : u.status === 'current' ? `<span class="ok">\u2713 the newest</span>` : `<span class="muted">${esc(u.text)}</span>`;
     $('upd-btn').style.display = u.status === 'newer' ? '' : 'none';
-  } catch (e) { $('upd').textContent = ''; }
+  } catch (e) { $('upd').textContent = ''; if (byHand) banner(e.message, 'err'); }
+  finally { $('chk-btn').disabled = false; }
 }
+$('chk-btn').onclick = () => checkUpdate(true);
 $('upd-btn').onclick = () => guard(async () => {
   if (!confirm('Download the new version, install it and start again? The page reloads by itself.')) return;
   $('upd-btn').disabled = true; banner('Downloading ...');
@@ -937,6 +990,26 @@ def self_test() -> None:
             assert any(n.startswith("dmd-fitter-troubleshoot/sample/") for n in tz) and any(n.startswith("dmd-fitter-troubleshoot/base/") for n in tz), tz
             assert not (core.HERE / "dmd-fitter-preview" / "troubleshoot-report.csv").exists()
             assert len(export_zip(st, ["no such table"])[1]) < 2000
+            # the folder ZIPs are saved to: kept between runs, the ZIP written there
+            had_set = (core.HERE / APP_SETTINGS).read_bytes() if (core.HERE / APP_SETTINGS).exists() else None
+            try:
+                try:
+                    handle(st, "/api/export-save", {"tables": [r["table"]]})
+                    raise AssertionError("saved without a folder")
+                except ValueError:
+                    pass
+                sd = Path(td) / "saves"
+                sd.mkdir()
+                assert handle(st, "/api/settings", {"save_dir": str(sd)})["settings"]["save_dir_ok"]
+                assert load_app_settings()["save_dir"] == str(sd)
+                sv = handle(st, "/api/export-save", {"tables": [r["table"]]})
+                assert Path(sv["path"]).parent == sd and Path(sv["path"]).read_bytes()[:2] == b"PK", sv
+                handle(st, "/api/settings", {"save_dir": ""})
+            finally:
+                if had_set is None:
+                    (core.HERE / APP_SETTINGS).unlink(missing_ok=True)
+                else:
+                    (core.HERE / APP_SETTINGS).write_bytes(had_set)
             rep_text = zipfile.ZipFile(io.BytesIO(data)).read("dmd-fitter-preview/" + core.REPORT).decode()
             assert "adjust this table" in rep_text and r["table"] in rep_text
             assert b"19,394,1244,317" in (t / "Cirqus Voltaire (Bally 1997)" / "C.ini").read_bytes()

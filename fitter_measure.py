@@ -14,7 +14,7 @@ from __future__ import annotations
 import subprocess
 from typing import Any, Callable
 
-ALGO_VERSION = "2026.12.24.18"  # change it whenever the measuring changes: "Scan New" then measures every table again
+ALGO_VERSION = "2026.12.24.21"  # change it whenever the measuring changes: "Scan New" then measures every table again
 SAMPLE_W, SAMPLE_H = 320, 180  # the picture is looked at this small (a 4x step to 1280x720)
 DARK = 28  # 0..255: at or below this a pixel counts as dark
 MIN_ASPECT = 2.2  # a DMD box is wide: 128x32 is 4:1, 192x64 is 3:1
@@ -271,6 +271,26 @@ def _dark_share_outside(gray: bytes, w: int, outer: dict[str, Any], inner: dict[
     return d / n if n else 1.0
 
 
+def _lit_frames(gray: bytes, w: int, h: int, dark: int, lit_gray: bytes | None) -> dict[str, Any] | None:
+    """The largest of the frames found round a grey or bright inside: a frame a little brighter than a grey inside
+    (Defender), and a white frame round a bright inside (Deadpool, JP's IT).  The largest wins, so a smaller framed
+    shape inside the box (a logo) does not stop the search before the real frame is looked for."""
+
+    cands: list[dict[str, Any]] = []
+    for glit, gdark in GREY_PASSES:
+        c = frame_box(gray, w, h, lit=glit, dark=gdark, lit_gray=lit_gray)
+        if c is not None:
+            cands.append(c)
+    c = frame_box(gray, w, h, lit=200, dark=dark, min_dark=0.0, lit_gray=lit_gray)
+    if c is not None:
+        cands.append(c)
+    if not cands:
+        return None
+    best = max(cands, key=lambda b: b["w"] * b["h"])
+    best["method"] = "frame-lit"
+    return best
+
+
 def _frame_or_dark(gray: bytes, w: int, fb: dict[str, Any], db: dict[str, Any] | None, dark: int) -> dict[str, Any]:
     """The frame's inside, unless the dark box lies within it and the rest of the frame's inside is mostly lit: then the
     frame also takes in part of the picture next to the box (Daredevil), and the dark box is the DMD's place."""
@@ -298,15 +318,7 @@ def measure(gray: bytes, w: int = SAMPLE_W, h: int = SAMPLE_H, method: str = "au
     if method == "frame":
         return frame_box(gray, w, h, lit_gray=lit_gray, dark=dark) or frame_box(gray, w, h, lit_gray=lit_gray, lit=DIM_LIT, dark=dark)
     if method == "frame-lit":
-        for glit, gdark in GREY_PASSES:
-            fb = frame_box(gray, w, h, lit_gray=lit_gray, lit=glit, dark=gdark)
-            if fb is not None:
-                fb["method"] = "frame-lit"
-                return fb
-        fb = frame_box(gray, w, h, lit_gray=lit_gray, lit=200, dark=dark, min_dark=0.0)
-        if fb is not None:
-            fb["method"] = "frame-lit"
-        return fb
+        return _lit_frames(gray, w, h, dark, lit_gray)
     db = dark_box(gray, w, h, dark=dark)
     if db is not None:
         db["method"] = "dark"
@@ -323,15 +335,9 @@ def measure(gray: bytes, w: int = SAMPLE_W, h: int = SAMPLE_H, method: str = "au
     dim = frame_box(gray, w, h, lit_gray=lit_gray, lit=DIM_LIT, dark=dark)  # a dim grey frame on a dark picture (the inside merges with the dark round it)
     if dim is not None:
         return _frame_or_dark(gray, w, dim, db, dark)
-    for glit, gdark in GREY_PASSES:  # a frame that is only a little brighter than a grey inside (a thin line, blurred in the sample)
-        grey = frame_box(gray, w, h, lit_gray=lit_gray, lit=glit, dark=gdark)
-        if grey is not None:
-            grey["method"] = "frame-lit"
-            return _frame_or_dark(gray, w, grey, db, dark)
-    lit_fb = frame_box(gray, w, h, lit_gray=lit_gray, lit=200, dark=dark, min_dark=0.0)  # a white frame round a bright, moving inside (the video plays in it)
-    if lit_fb is not None:
-        lit_fb["method"] = "frame-lit"
-        return lit_fb
+    lf = _lit_frames(gray, w, h, dark, lit_gray)  # a frame round a grey or bright inside (Defender, Deadpool, JP's IT)
+    if lf is not None:
+        return _frame_or_dark(gray, w, lf, db, dark)
     return db
 
 def grow(rect: list[int], px: int, screen: tuple[int, int]) -> list[int]:
@@ -487,6 +493,13 @@ def self_test() -> None:
     assert m and (m["x"], m["y"], m["w"], m["h"]) == (16, 102, 288, 66), m  # the neon frame, not the letters
     m_old = measure(mn)
     assert not m_old or (m_old["x"], m_old["y"]) != (16, 102), m_old  # without the brightest picture it was missed
+
+    # a small grey-framed shape inside a white neon frame round a bright inside (Deadpool): the neon frame wins
+    neon = picture(100, [(12, 101, 297, 70, 250), (14, 103, 293, 66, 120), (60, 125, 200, 30, 75), (63, 128, 194, 24, 40)])
+    m = measure(neon)
+    assert m and (m["x"], m["y"], m["w"], m["h"]) == (14, 103, 293, 66), m
+    m = measure(neon, method="frame-lit")
+    assert m and (m["x"], m["y"], m["w"], m["h"]) == (14, 103, 293, 66), m
 
     # a double frame line (lit, dark gap, lit) still closes the dark box's sides
     m = measure(picture(200, [(18, 93, 284, 84, 0), (20, 95, 280, 80, 120), (24, 99, 272, 72, 0)]))

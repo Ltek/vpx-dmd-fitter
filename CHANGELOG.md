@@ -1,5 +1,11 @@
 # Changelog
 
+## v2026.12.24.21
+
+- **Fixed: Deadpool's neon frame was missed.** A small framed shape inside the box (the logo) was found first and stopped the search before the white frame round it was looked for. The frame searches for a grey or bright inside now all run, and the largest frame wins. Deadpool: 56,408,1172,268 (was 240,328,820,332), with Automatic and with "a white frame round a bright inside". Because the measuring changed, the next Scan New measures every table once.
+- **Check for update** at the top of the page looks on GitHub at once (before, only when the page was loaded); **Update & restart** shows up when there is a newer version.
+- **Save ZIPs to a folder:** under Folders and options, **Save ZIPs to this folder** (for example `C:\vPinball`). When it is set, Download results and the troubleshooting ZIPs are written there and the page says where; empty, they go to your browser's Downloads as before. It is remembered (`dmd-fitter-settings.json` next to the app).
+
 ## v2026.12.24.20
 
 - **Troubleshooting ZIP** for just the tables that need a look: **Troubleshooting ZIP (ticked)** under the table list, or **Troubleshooting ZIP** in a table's large picture. It holds, per table, the grey samples the box is measured on (darkest and brightest), the plain and the marked picture, its report row and its own settings, plus the app's version and options: a few hundred KB per table instead of the whole folder.

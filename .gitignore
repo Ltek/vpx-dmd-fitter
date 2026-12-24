@@ -12,3 +12,6 @@ build-page.js
 dmd-fitter-cache.json
 vpxfitter.log
 vpxfitter-update.log
+dmd-fitter-settings.json
+dmd-fitter-troubleshoot-*.zip
+dmd-fitter-results-*.zip
