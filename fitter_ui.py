@@ -153,8 +153,10 @@ def _scan(st: State, only: list[str], new: bool = False) -> None:
             st.job["running"] = False
 
 
-def export_zip(st: State) -> tuple[str, bytes]:
-    """The preview folder as a ZIP for a review: every picture with its red DMD as it is now, and the report."""
+def export_zip(st: State, names: list[str] | None = None) -> tuple[str, bytes]:
+    """The preview folder as a ZIP for a review: every picture with its red DMD as it is now, and the report.
+    ``names``: only those tables, with what it takes to look into them (the grey samples the box is measured on, the
+    plain and the marked picture, their report rows and their own settings): small enough to send."""
 
     import io
     import zipfile
@@ -162,6 +164,32 @@ def export_zip(st: State) -> tuple[str, bytes]:
     prev = core.HERE / "dmd-fitter-preview"
     with st.lock:
         rows = [dict(r) for r in st.rows]
+    if names is not None:
+        want = set(names)
+        rows = [r for r in rows if r["table"] in want]
+        for r in rows:
+            if r.get("preview"):
+                core.render_full(prev, r["preview"], r.get("new"), st.a.screen, r.get("popper"), r.get("vpx_now"), r.get("box"))
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+            rp = prev / "troubleshoot-report.csv"
+            core.write_report(rows, rp, st.a)
+            z.write(rp, "dmd-fitter-troubleshoot/" + core.REPORT)
+            rp.unlink()
+            settings = {r["table"]: core._table_entry(st.a.table_settings.get(r["table"])) for r in rows}
+            z.writestr("dmd-fitter-troubleshoot/table-settings.json", json.dumps(settings, indent=1))
+            z.writestr("dmd-fitter-troubleshoot/app.txt", f"VPX DMD Fitter {VERSION}\nscreen {st.a.screen[0]}x{st.a.screen[1]}\n"
+                       f"adjust all {core.global_sides(st.a)}\naspect {st.a.aspect or 'whole box'}\nmeasuring {core.fm.ALGO_VERSION}\n")
+            for r in rows:
+                n = r.get("preview")
+                if not n:
+                    continue
+                for sub, fname in (("", n), (core.BASE_DIR, n), (core.SAMPLE_DIR, n), (core.SAMPLE_DIR, n.replace(".png", ".max.png"))):
+                    f = (prev / sub / fname) if sub else (prev / fname)
+                    if f.is_file():
+                        z.write(f, "dmd-fitter-troubleshoot/" + (sub + "/" if sub else "") + fname)
+        tag = rows[0]["table"][:30] if len(rows) == 1 else f"{len(rows)}-tables"
+        return f"dmd-fitter-troubleshoot-{core.preview_name(tag)[:-4]}-{datetime.now().strftime('%Y%m%d-%H%M')}.zip", buf.getvalue()
     for r in rows:
         if r.get("preview"):
             core.render_full(prev, r["preview"], r.get("new"), st.a.screen, r.get("popper"), r.get("vpx_now"), r.get("box"))
@@ -330,7 +358,14 @@ def make_handler(st: State, page: str) -> type[BaseHTTPRequestHandler]:
                 if not secrets.compare_digest((parse_qs(u.query).get("t") or [""])[0], st.token):
                     self._send(403, b"bad token", "text/plain")
                     return
-                name, data = export_zip(st)
+                only = parse_qs(u.query).get("tables")
+                names = None
+                if only:
+                    try:
+                        names = [str(x) for x in json.loads(only[0])]
+                    except ValueError:
+                        names = None
+                name, data = export_zip(st, names)
                 self.send_response(200)
                 self.send_header("Content-Type", "application/zip")
                 self.send_header("Content-Disposition", f'attachment; filename="{name}"')
@@ -475,7 +510,8 @@ input[type=color]{width:26px;height:20px;padding:0;border:1px solid var(--border
  <div class="row pills" id="pills"></div>
  <div class="row"><button class="primary" id="apply">Apply ticked</button><button id="undo">Undo ticked</button>
   <button id="tick-all">Tick all shown</button><button id="tick-none">Untick all</button><span id="ticked" class="small muted"></span>
-  <a id="dl" href="#" download><button type="button" title="The pictures (with the red DMD as it is now) and the report in one ZIP, to upload for a review">Download results (ZIP)</button></a></div>
+  <a id="dl" href="#" download><button type="button" title="The pictures (with the red DMD as it is now) and the report in one ZIP, to upload for a review">Download results (ZIP)</button></a>
+  <button type="button" id="dl-ticked" title="Only the ticked tables, with what it takes to look into them (the grey samples, the pictures, their report rows and settings): small enough to send">Troubleshooting ZIP (ticked)</button></div>
  <div class="small muted">Click a picture to open it large with the adjust buttons. Nudge a table's red box with Top / Right / Bottom / Left (pixels, + moves that edge out): the picture shows it at once; it is saved for that table and used by Apply. VPX shows it after Apply, the next time the table starts (Apply &amp; launch does both).</div>
  <table><thead><tr><th></th><th>Table</th><th>Preview</th><th>10.8 / Popper</th><th>VPX now</th><th>New</th><th></th></tr></thead><tbody id="rows"></tbody></table>
 </div>
@@ -493,6 +529,7 @@ input[type=color]{width:26px;height:20px;padding:0;border:1px solid var(--border
  <div class="row small"><span style="color:#5b9bff">10.8 / Popper: <span id="m-pop"></span></span><span style="color:#cf7bff">VPX now: <span id="m-vpx"></span></span>
   <span style="color:#ff6b6b">New: <span class="nw" id="m-new"></span></span><span class="muted">+ moves that edge out. Saved for this table as you change it.</span></div>
  <div class="row"><button id="m-ch">Center horizontally</button><button id="m-cv">Center vertically</button>
+  <button id="m-41" title="Make the new DMD 4:1 (a 128 x 32 DMD), keeping its width and its center">Make it 4:1</button>
   <span class="small muted">on the video</span>
   <span style="flex:1"></span>
   <label class="ck small" style="gap:6px">Detect with <select id="m-method"><option value="auto">Automatic</option><option value="dark">The dark box</option>
@@ -504,7 +541,7 @@ input[type=color]{width:26px;height:20px;padding:0;border:1px solid var(--border
   <label class="ck small" style="display:inline-flex;gap:4px"><input type="checkbox" id="m-use-vpx"> VPX</label>
   <label class="ck small" style="display:inline-flex;gap:4px"><input type="checkbox" id="m-use-popper"> Popper</label>
   <span class="muted">for a video without a frame, where the position you have now is right</span></div>
- <div class="row"><button id="m-reset">Back to the detected box</button><span style="flex:1"></span><button id="m-apply">Apply</button><button class="primary" id="m-al">Apply &amp; launch</button></div>
+ <div class="row"><button id="m-reset">Back to the detected box</button><button id="m-dl" title="This table only, with what it takes to look into it: small enough to send">Troubleshooting ZIP</button><span style="flex:1"></span><button id="m-apply">Apply</button><button class="primary" id="m-al">Apply &amp; launch</button></div>
 </div></div>
 <script>
 const TOKEN = "__TOKEN__";
@@ -580,7 +617,7 @@ function openModal(t) {
   const set = (i, v) => { row.adj[i] = v; live(row); syncInputs(row); sendNudge(row); };
   $('m-ctl').querySelectorAll('button').forEach(b => b.onclick = e => set(+b.dataset.i, (row.adj[+b.dataset.i] || 0) + (+b.dataset.d) * (e.shiftKey ? 5 : 1)));
   $('m-ctl').querySelectorAll('input').forEach(x => x.oninput = () => set(+x.dataset.i, parseInt(x.value || '0', 10)));
-  ['m-reset','m-al','m-apply','m-ch','m-cv'].forEach(id => $(id).disabled = !can);
+  ['m-reset','m-al','m-apply','m-ch','m-cv','m-41'].forEach(id => $(id).disabled = !can);
   modalInfo(row);
   $('modal').style.display = 'flex'; live(row); applyBright();
 }
@@ -621,6 +658,11 @@ document.addEventListener('keydown', e => {
   placeManual(row, r);
 });
 $('m-ch').onclick = () => { const row = BYNAME[MT], r = row && rectOf(row); if (!r) return; const [W] = SCREEN(); r[0] = (W - r[2]) / 2; placeManual(row, r); };
+$('m-41').onclick = () => { const row = BYNAME[MT], r = row && rectOf(row); if (!r) return; const [W, H] = SCREEN();
+  let w = r[2], h = w / 4; if (h > H) { h = H; w = h * 4; } if (w > W) { w = W; h = w / 4; }
+  const cx = r[0] + r[2] / 2, cy = r[1] + r[3] / 2;
+  placeManual(row, [Math.max(0, Math.min(W - w, cx - w / 2)), Math.max(0, Math.min(H - h, cy - h / 2)), w, h]); };
+$('m-dl').onclick = () => { if (MT) downloadTables([MT]); };
 $('m-cv').onclick = () => { const row = BYNAME[MT], r = row && rectOf(row); if (!r) return; const [, H] = SCREEN(); r[1] = (H - r[3]) / 2; placeManual(row, r); };
 $('m-redetect').onclick = () => guard(async () => {
   const t = MT, row = BYNAME[t]; if (!row) return; $('m-redetect').disabled = true; banner('Detecting ' + t + ' again ...');
@@ -743,6 +785,13 @@ $('only').onkeydown = e => { if (e.key === 'Enter') $('scan-only').click(); };
 ['s-tables','s-dmddevice','s-origin','s-ffmpeg','s-screen'].forEach(id => $(id).onchange = () => guard(async () => { const r = await api('/api/settings', settingsFromPage()); fillSettings(r.settings); }));
 [0,1,2,3].forEach(i => $('g-' + i).oninput = () => { GLOBAL = settingsFromPage().adjust; liveAll(); clearTimeout(GT); GT = setTimeout(() => guard(async () => { await api('/api/settings', settingsFromPage()); await refresh(); }), 500); });
 ['s-keep4','s-force'].forEach(id => $(id).onchange = () => guard(async () => { const r = await api('/api/settings', settingsFromPage()); fillSettings(r.settings); banner('Scan again to see the change.', ''); }));
+function downloadTables(names) {
+  if (!names.length) { banner('Tick the tables to send first.', 'warn'); return; }
+  const a = document.createElement('a');
+  a.href = '/api/export.zip?t=' + encodeURIComponent(TOKEN) + '&tables=' + encodeURIComponent(JSON.stringify(names));
+  a.download = ''; document.body.appendChild(a); a.click(); a.remove();
+}
+$('dl-ticked').onclick = () => downloadTables([...TICK]);
 $('tick-all').onclick = () => { document.querySelectorAll('.tk:not(:disabled)').forEach(c => { c.checked = true; TICK.add(c.dataset.t); }); count(); };
 $('tick-none').onclick = () => { TICK.clear(); document.querySelectorAll('.tk').forEach(c => c.checked = false); count(); };
 $('apply').onclick = () => guard(async () => {
@@ -882,6 +931,12 @@ def self_test() -> None:
             assert name.endswith(".zip") and "dmd-fitter-preview/" + core.REPORT in zn and "dmd-fitter-preview/" + r["preview"] in zn, zn
             assert not any("/base/" in n for n in zn), zn
             assert any("/sample/" in n for n in zn), zn
+            tname, tdata = export_zip(st, [r["table"]])
+            tz = zipfile.ZipFile(io.BytesIO(tdata)).namelist()
+            assert tname.startswith("dmd-fitter-troubleshoot-") and "dmd-fitter-troubleshoot/" + core.REPORT in tz and "dmd-fitter-troubleshoot/table-settings.json" in tz, tz
+            assert any(n.startswith("dmd-fitter-troubleshoot/sample/") for n in tz) and any(n.startswith("dmd-fitter-troubleshoot/base/") for n in tz), tz
+            assert not (core.HERE / "dmd-fitter-preview" / "troubleshoot-report.csv").exists()
+            assert len(export_zip(st, ["no such table"])[1]) < 2000
             rep_text = zipfile.ZipFile(io.BytesIO(data)).read("dmd-fitter-preview/" + core.REPORT).decode()
             assert "adjust this table" in rep_text and r["table"] in rep_text
             assert b"19,394,1244,317" in (t / "Cirqus Voltaire (Bally 1997)" / "C.ini").read_bytes()
@@ -905,6 +960,9 @@ def self_test() -> None:
                 assert img.startswith(b"\x89PNG")
                 z = urllib.request.urlopen(f"http://127.0.0.1:{port}/api/export.zip?t={st.token}").read()  # noqa: S310
                 assert z[:2] == b"PK"
+                q = urllib.request.quote(json.dumps([r["table"]]))
+                z1 = urllib.request.urlopen(f"http://127.0.0.1:{port}/api/export.zip?t={st.token}&tables={q}").read()  # noqa: S310
+                assert z1[:2] == b"PK" and len(z1) < len(z) + 10**6
                 try:
                     urllib.request.urlopen(f"http://127.0.0.1:{port}/api/export.zip?t=wrong")  # noqa: S310
                     raise AssertionError("the export without the token was served")

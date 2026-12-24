@@ -1,5 +1,10 @@
 # Changelog
 
+## v2026.12.24.20
+
+- **Troubleshooting ZIP** for just the tables that need a look: **Troubleshooting ZIP (ticked)** under the table list, or **Troubleshooting ZIP** in a table's large picture. It holds, per table, the grey samples the box is measured on (darkest and brightest), the plain and the marked picture, its report row and its own settings, plus the app's version and options: a few hundred KB per table instead of the whole folder.
+- **Make it 4:1** in the large picture: the new DMD becomes 4:1 (a 128 x 32 DMD), keeping its width and center.
+
 ## v2026.12.24.19
 
 - **No command window**, like the VPX Migration Wizard: `run_fitter.bat` (no options) starts the app without a window, and the page in the browser is the app. **Stop** at the top of the page stops it (it also stops by itself a few minutes after the page is closed). What it prints goes to `vpxfitter.log` next to it; if the page cannot start, a message box says why.

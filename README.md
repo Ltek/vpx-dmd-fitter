@@ -43,7 +43,7 @@ The ZIP holds one folder, `vpxfitter`. Copy it to the vPin (for example to `C:\v
 3. Look at **Need a look** first. Tick the tables whose red box is right; the clear ones are ticked already.
 4. Not right? **Click the picture**: it opens large. Drag the red box to move it, drag an edge to push or pull that side, or drag outside it to draw a new one; or use the arrow keys (Ctrl + arrows to resize), − / + per edge, and **Center horizontally / vertically**. **Detect again** tries another way to find the box. Everything is saved for that table. To move every table's edges, use **Move every DMD's edges out by** under Folders and options.
 5. **Apply ticked** (or **Apply & launch** for one table) to see it in VPX 10.9. **Undo ticked** puts the old files back.
-6. **Download results (ZIP)** gives you the pictures and the report in one file, to share or upload for a review.
+6. **Download results (ZIP)** gives you the pictures and the report in one file. To send only the tables that need a look, tick them and use **Troubleshooting ZIP (ticked)** (or **Troubleshooting ZIP** in a table's large picture): a few hundred KB per table.
 
 The app has no window of its own: the page is the app. **Stop** at the top stops it, and it also stops by itself a few minutes after you close the page. **Update & restart** shows up at the top when there is a newer version. To troubleshoot, start `run_fitter_console.bat` instead: it shows what the app prints (otherwise in `vpxfitter.log`).
 
