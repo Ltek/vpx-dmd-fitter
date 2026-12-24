@@ -627,9 +627,10 @@ def plan(tables: Path, a: argparse.Namespace, ffmpeg: str, prev_dir: Path | None
                 measured, box, gray = True, hit.get("box"), None  # the media and the way it is measured did not change
                 row["cached"] = True
             else:
-                gray = fm.grab_gray(ffmpeg, str(media)) if ffmpeg else None
+                got = fm.grab_gray(ffmpeg, str(media), keep_max=True) if ffmpeg else None
+                gray, gmax = (got if isinstance(got, tuple) else (got, None))
                 measured = gray is not None
-                box = fm.measure(gray, method=ts["method"]) if measured else None
+                box = fm.measure(gray, method=ts["method"], lit_gray=gmax) if measured else None
                 if measured:
                     cache[folder.name] = {"sig": sig, "key": key, "box": box, "at": datetime.now().strftime("%Y-%m-%d %H:%M")}
                     if n % 10 == 0:
@@ -665,6 +666,9 @@ def plan(tables: Path, a: argparse.Namespace, ffmpeg: str, prev_dir: Path | None
                     if gray is not None:
                         preview(prev_dir / row["preview"], gray, box, row["new"], a.screen,
                                 row["popper"], row["vpx_now"], fm.grab_rgb(ffmpeg, str(media)))
+                        if gmax is not None and len(gmax) == fm.SAMPLE_W * fm.SAMPLE_H:  # the brightest too (frame lines are found on it)
+                            write_png(prev_dir / SAMPLE_DIR / row["preview"].replace(".png", ".max.png"), fm.SAMPLE_W, fm.SAMPLE_H,
+                                      b"".join(bytes((v, v, v)) for v in gmax))
                     else:
                         render_full(prev_dir, row["preview"], row["new"], a.screen, row["popper"], row["vpx_now"], box)
         settle(row, a)

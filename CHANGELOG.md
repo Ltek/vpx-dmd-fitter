@@ -1,5 +1,10 @@
 # Changelog
 
+## v2026.12.24.18
+
+- **Flickering frames are found (Deadpool).** The box is measured on a few moments of the video. Dark insides are still found on the darkest of them (something moving through the box does not cut it), but frame lines are now found on the brightest: a neon frame that flickers was dark in one moment, so only the white letters inside it were left and taken as the frame. Because the measuring changed, the next Scan New measures every table once.
+- The results ZIP's `sample\` now also holds `<table>.max.png`, the brightest picture the frame lines are found on.
+
 ## v2026.12.24.17
 
 - **Scan New skips the tables you fixed.** A table this app applied, still at that position, and whose video or picture did not change since, is not measured again: it shows as Fixed straight away. Each Apply now also records the media's name, size and time in the table's `vpxwiz-backup\dmd-fitter.json`.

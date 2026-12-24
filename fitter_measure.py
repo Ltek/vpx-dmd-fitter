@@ -14,7 +14,7 @@ from __future__ import annotations
 import subprocess
 from typing import Any, Callable
 
-ALGO_VERSION = "2026.12.24.14"  # change it whenever the measuring changes: "Scan New" then measures every table again
+ALGO_VERSION = "2026.12.24.18"  # change it whenever the measuring changes: "Scan New" then measures every table again
 SAMPLE_W, SAMPLE_H = 320, 180  # the picture is looked at this small (a 4x step to 1280x720)
 DARK = 28  # 0..255: at or below this a pixel counts as dark
 MIN_ASPECT = 2.2  # a DMD box is wide: 128x32 is 4:1, 192x64 is 3:1
@@ -29,11 +29,15 @@ def grab_gray(
     w: int = SAMPLE_W,
     h: int = SAMPLE_H,
     run: Callable[..., Any] | None = None,
-) -> bytes | None:
-    """The darkest-per-pixel grey picture (``w * h`` bytes) over frames of ``media`` at ``times``, or None."""
+    keep_max: bool = False,
+) -> Any:
+    """The darkest-per-pixel grey picture (``w * h`` bytes) over frames of ``media`` at ``times``, or None.
+    ``keep_max``: ``(darkest, brightest)``: a flickering neon frame is lit in the brightest, while a dark box stays clean
+    in the darkest (something moving through it)."""
 
     runner = run or subprocess.run
     best: bytearray | None = None
+    top: bytearray | None = None
     still = media.casefold().endswith(STILLS)
     for t in ((0.0,) if still else times):
         seek = [] if still else ["-ss", str(t)]
@@ -47,12 +51,16 @@ def grab_gray(
         if len(data) != w * h:
             continue  # the media is shorter than t, or ffmpeg failed
         if best is None:
-            best = bytearray(data)
+            best, top = bytearray(data), bytearray(data)
         else:
             for i, v in enumerate(data):
                 if v < best[i]:
                     best[i] = v
-    return bytes(best) if best is not None else None
+                elif v > top[i]:
+                    top[i] = v
+    if best is None:
+        return None
+    return (bytes(best), bytes(top)) if keep_max else bytes(best)
 
 
 def grab_rgb(ffmpeg: str, media: str, w: int = SAMPLE_W * 2, h: int = SAMPLE_H * 2, t: float = 2.0,
@@ -161,12 +169,14 @@ def _runs(vals: list[bool]) -> list[tuple[int, int]]:
 
 
 def frame_box(gray: bytes, w: int = SAMPLE_W, h: int = SAMPLE_H, lit: int = LIT, dark: int = DARK,
-              min_aspect: float = 1.8, min_width_frac: float = MIN_WIDTH_FRAC, min_dark: float = 0.55) -> dict[str, Any] | None:
+              min_aspect: float = 1.8, min_width_frac: float = MIN_WIDTH_FRAC, min_dark: float = 0.55,
+              lit_gray: bytes | None = None) -> dict[str, Any] | None:
     """The inside of the largest lit rectangular frame of DMD shape (lit lines on all four sides, the inside mostly dark),
     so a logo or score digits drawn inside the box do not cut it.  Same dict as ``dark_box``, ``method`` = ``frame``."""
 
-    L = [[gray[y * w + x] >= lit for x in range(w)] for y in range(h)]
-    SL = L if lit <= LIT else [[gray[y * w + x] >= LIT for x in range(w)] for y in range(h)]  # the sides: a softer glow counts
+    lg = lit_gray if lit_gray is not None and len(lit_gray) == len(gray) else gray  # the lines: the brightest over the frames
+    L = [[lg[y * w + x] >= lit for x in range(w)] for y in range(h)]
+    SL = L if lit <= LIT else [[lg[y * w + x] >= LIT for x in range(w)] for y in range(h)]  # the sides: a softer glow counts
     D = [[gray[y * w + x] <= dark for x in range(w)] for y in range(h)]
     hlines: list[tuple[int, int, int]] = []  # (y, x0, x1)
     gap = int(0.15 * w)  # a figure or a light standing in front of the frame may break its line
@@ -275,7 +285,8 @@ def _inside(a: dict[str, Any], b: dict[str, Any], tol: int = 3) -> bool:
             and a["y"] + a["h"] <= b["y"] + b["h"] + tol)
 
 
-def measure(gray: bytes, w: int = SAMPLE_W, h: int = SAMPLE_H, method: str = "auto", dark: int = DARK) -> dict[str, Any] | None:
+def measure(gray: bytes, w: int = SAMPLE_W, h: int = SAMPLE_H, method: str = "auto", dark: int = DARK,
+            lit_gray: bytes | None = None) -> dict[str, Any] | None:
     """The DMD's box.  ``auto``: a clean dark box, else a lit frame, else a white frame round a bright inside.
     ``dark`` / ``frame`` / ``frame-lit``: only that way (the page's "Detect again")."""
 
@@ -285,14 +296,14 @@ def measure(gray: bytes, w: int = SAMPLE_W, h: int = SAMPLE_H, method: str = "au
             db["method"] = "dark"
         return db
     if method == "frame":
-        return frame_box(gray, w, h, dark=dark) or frame_box(gray, w, h, lit=DIM_LIT, dark=dark)
+        return frame_box(gray, w, h, lit_gray=lit_gray, dark=dark) or frame_box(gray, w, h, lit_gray=lit_gray, lit=DIM_LIT, dark=dark)
     if method == "frame-lit":
         for glit, gdark in GREY_PASSES:
-            fb = frame_box(gray, w, h, lit=glit, dark=gdark)
+            fb = frame_box(gray, w, h, lit_gray=lit_gray, lit=glit, dark=gdark)
             if fb is not None:
                 fb["method"] = "frame-lit"
                 return fb
-        fb = frame_box(gray, w, h, lit=200, dark=dark, min_dark=0.0)
+        fb = frame_box(gray, w, h, lit_gray=lit_gray, lit=200, dark=dark, min_dark=0.0)
         if fb is not None:
             fb["method"] = "frame-lit"
         return fb
@@ -302,22 +313,22 @@ def measure(gray: bytes, w: int = SAMPLE_W, h: int = SAMPLE_H, method: str = "au
         if db["sides"] >= 4:
             return db  # a clean dark box closed all round: the most exact answer
     closed = db is not None and db["sides"] >= 3
-    fb = frame_box(gray, w, h, dark=dark)
+    fb = frame_box(gray, w, h, lit_gray=lit_gray, dark=dark)
     if fb is not None:
         if closed and db["w"] * db["h"] > fb["w"] * fb["h"] * 1.05:
             return db  # a closed dark box clearly bigger than the frame's inside: the frame is a smaller thing in the picture
         return _frame_or_dark(gray, w, fb, db, dark)  # a logo, digits or a bright bit inside the box cut the dark box: the frame around it
     if closed:
         return db
-    dim = frame_box(gray, w, h, lit=DIM_LIT, dark=dark)  # a dim grey frame on a dark picture (the inside merges with the dark round it)
+    dim = frame_box(gray, w, h, lit_gray=lit_gray, lit=DIM_LIT, dark=dark)  # a dim grey frame on a dark picture (the inside merges with the dark round it)
     if dim is not None:
         return _frame_or_dark(gray, w, dim, db, dark)
     for glit, gdark in GREY_PASSES:  # a frame that is only a little brighter than a grey inside (a thin line, blurred in the sample)
-        grey = frame_box(gray, w, h, lit=glit, dark=gdark)
+        grey = frame_box(gray, w, h, lit_gray=lit_gray, lit=glit, dark=gdark)
         if grey is not None:
             grey["method"] = "frame-lit"
             return _frame_or_dark(gray, w, grey, db, dark)
-    lit_fb = frame_box(gray, w, h, lit=200, dark=dark, min_dark=0.0)  # a white frame round a bright, moving inside (the video plays in it)
+    lit_fb = frame_box(gray, w, h, lit_gray=lit_gray, lit=200, dark=dark, min_dark=0.0)  # a white frame round a bright, moving inside (the video plays in it)
     if lit_fb is not None:
         lit_fb["method"] = "frame-lit"
         return lit_fb
@@ -464,6 +475,18 @@ def self_test() -> None:
     t0 = _t.time()
     measure(busy)
     assert _t.time() - t0 < 3.0, f"measure took {_t.time() - t0:.1f} s on a busy picture"
+
+    # a flickering neon frame (Deadpool): dark in one of the frames, so not in the darkest picture; white letters stay
+    lit_frame = picture(90, [(14, 100, 292, 70, 245), (16, 102, 288, 66, 95), (40, 120, 230, 3, 240), (40, 150, 230, 3, 240),
+                             (40, 120, 3, 33, 240), (267, 120, 3, 33, 240)])
+    dim_frame = picture(90, [(14, 100, 292, 70, 95), (16, 102, 288, 66, 95), (40, 120, 230, 3, 240), (40, 150, 230, 3, 240),
+                             (40, 120, 3, 33, 240), (267, 120, 3, 33, 240)])
+    seq2 = iter([lit_frame, dim_frame, lit_frame])
+    mn, mx = grab_gray("ffmpeg", "m.mp4", run=lambda cmd, **k: R(next(seq2)), keep_max=True)
+    m = measure(mn, lit_gray=mx)
+    assert m and (m["x"], m["y"], m["w"], m["h"]) == (16, 102, 288, 66), m  # the neon frame, not the letters
+    m_old = measure(mn)
+    assert not m_old or (m_old["x"], m_old["y"]) != (16, 102), m_old  # without the brightest picture it was missed
 
     # a double frame line (lit, dark gap, lit) still closes the dark box's sides
     m = measure(picture(200, [(18, 93, 284, 84, 0), (20, 95, 280, 80, 120), (24, 99, 272, 72, 0)]))
