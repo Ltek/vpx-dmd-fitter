@@ -39,7 +39,7 @@ FullDMD videos and images are all different: each draws its own dark box, in its
 The ZIP holds one folder, `vpxfitter`. Copy it to the vPin (for example to `C:\vPinball\vpxfitter`) and double-click **`run_fitter.bat`**: a page opens in your browser.
 
 1. Check **Folders and options** (they are filled in by themselves; each says whether it was found).
-2. **Scan New** (or **Scan All**). Nothing is changed. Each table gets a row with its preview and positions. Scan New measures only tables that are new or whose FullDMD media changed since the last scan; Scan All measures every table again. Tables you fixed earlier with this app are listed under **Applied**.
+2. **Scan New** (or **Scan All**). Nothing is changed. Each table gets a row with its preview and positions. Scan New measures only tables that are new or whose FullDMD media changed since the last scan; Scan All measures every table again. Tables you fixed with this app are under the **Fixed** filter.
 3. Look at **Need a look** first. Tick the tables whose red box is right; the clear ones are ticked already.
 4. Not right? **Click the picture**: it opens large. Drag the red box to move it, drag an edge to push or pull that side, or drag outside it to draw a new one; or use the arrow keys (Ctrl + arrows to resize), − / + per edge, and **Center horizontally / vertically**. **Detect again** tries another way to find the box. Everything is saved for that table. To move every table's edges, use **Move every DMD's edges out by** under Folders and options.
 5. **Apply ticked** (or **Apply & launch** for one table) to see it in VPX 10.9. **Undo ticked** puts the old files back.

@@ -1,9 +1,17 @@
 # Changelog
 
+## v2026.12.24.15
+
+- **Chips in the table list:**
+  - **✓ Applied <date>** (green): this app wrote the table's position, and it is still that one. These tables are under the **Fixed** filter and not ticked.
+  - **Applied <date>, changed since** (yellow): this app wrote a position once, but it is different now (changed by hand, or by another tool).
+  - **Edited** (blue): you nudged it, placed it by hand, chose a detection method or Use current setting.
+- Where it comes from: every Apply is recorded in the table's `vpxwiz-backup\dmd-fitter.json`, so the chips are there in every later session too.
+
 ## v2026.12.24.14
 
 - **Scan New and Scan All.** The app now remembers what each table's FullDMD media measured (`dmd-fitter-cache.json` next to the app, with the media's name, size and time). **Scan New** measures only tables that are new or whose video or picture changed; the others keep their measurement (no ffmpeg), while their current VPX and 10.8 / Popper positions are read again. **Scan All** measures every table again. A new version of the measuring makes Scan New measure everything once. Command line: `--new`.
-- **Tables fixed earlier are known:** a table whose position is still the one this app last wrote (its `vpxwiz-backup` log) says "fixed earlier (applied by this app, <date>)", is not ticked, and is listed under **Applied**.
+- **Tables fixed earlier are known:** a table whose position is still the one this app last wrote (its `vpxwiz-backup` log) says "fixed earlier (applied by this app, <date>)", is not ticked, and is listed under **Fixed**.
 - Tables whose measurement was kept show **unchanged**.
 
 ## v2026.12.24.13

@@ -80,7 +80,8 @@ def _row_out(r: dict[str, Any]) -> dict[str, Any]:
     return {"table": r["table"], "media": r["media"], "popper": f(r.get("popper")), "popper_from": r.get("popper_from", ""),
             "vpx": f(r.get("vpx_now")), "vpx_from": r.get("vpx_from", ""), "new": f(r.get("new")), "method": (r.get("box") or {}).get("method", ""),
             "sides": (r.get("box") or {}).get("sides", ""), "do": bool(r.get("do")), "note": r.get("note", ""), "preview": r.get("preview", ""),
-            "cached": bool(r.get("cached")), "applied_at": r.get("applied_at", ""),
+            "cached": bool(r.get("cached")), "applied_at": core.fmt_stamp(r.get("applied_at", "")), "applied_match": bool(r.get("applied_match")),
+            "edited": bool(any(r.get("adj") or []) or r.get("manual") or r.get("use") or (r.get("pick") or "auto") != "auto"),
             "can": bool(r.get("new")), "base": r.get("base") or [], "adj": r.get("adj") or [0, 0, 0, 0],
             "manual": r.get("manual") or [], "pick": r.get("pick", "auto"), "use": r.get("use") or "",
             "popper_r": r.get("popper") or [], "vpx_r": r.get("vpx_now") or [], "box_r": core.box_on_screen(r.get("box"), st_screen()) or []}
@@ -276,6 +277,7 @@ def handle(st: State, path: str, body: dict[str, Any]) -> dict[str, Any]:
             for r in st.rows:
                 if r["table"] in set(names) and r.get("new"):
                     r["vpx_now"], r["do"], r["note"] = list(r["new"]), False, "applied"
+                    r["applied_at"], r["applied_match"] = datetime.now().strftime("%Y%m%d-%H%M%S"), True
         return {"message": f"Applied {len(pick)} table(s): {len(done)} file(s) written, each backed up first.", "done": done}
     if path == "/api/update-check":
         st.update = upd.check(VERSION)
@@ -414,6 +416,8 @@ button.primary{background:#1f6feb;border-color:#1f6feb}button:disabled{opacity:.
 table{width:100%;border-collapse:collapse}th,td{border-bottom:1px solid var(--border);padding:6px;vertical-align:top;text-align:left}
 th{position:sticky;top:52px;background:var(--card);font-size:12.5px;color:var(--muted)}td img{width:320px;height:180px;display:block;border-radius:4px;background:#000}
 td.v{font-family:Consolas,monospace;font-size:12.5px;white-space:nowrap}.pill{display:inline-block;border:1px solid var(--border);border-radius:10px;padding:0 8px;font-size:12px}
+.chip{display:inline-block;border-radius:10px;padding:1px 9px;font-size:12px;font-weight:600;margin:0 4px 4px 0}
+.chip.applied{background:#1a7f37;color:#fff}.chip.changed{background:#9a6700;color:#fff}.chip.edited{background:#1f4f8f;color:#fff}
 .pills button{border-radius:14px;padding:2px 12px;font-size:13px}.pills button.on{border-color:var(--accent);background:#14304f}
 #banner{margin:0 0 12px}#banner div{padding:8px 12px;border-radius:6px;border:1px solid var(--border);background:var(--card2)}
 progress{width:260px}
@@ -455,7 +459,7 @@ progress{width:260px}
   <button id="scan" title="Measure every table again">Scan All</button>
   <input type="text" id="only" placeholder="or only tables with this in their name" style="width:300px"><button id="scan-only">Scan these</button>
   <span id="prog"></span></div>
- <div class="small muted">A scan changes nothing: it measures each table's FullDMD media and shows what it would do. <strong>Scan New</strong> measures only new or changed tables (the first time, all of them); <strong>Scan All</strong> measures every table again. Tables fixed earlier by this app are listed under <em>Applied</em>.</div>
+ <div class="small muted">A scan changes nothing: it measures each table's FullDMD media and shows what it would do. <strong>Scan New</strong> measures only new or changed tables (the first time, all of them); <strong>Scan All</strong> measures every table again. Tables this app fixed (still at the position it wrote) are under <em>Fixed</em>.</div>
 </div>
 <div class="card" id="res-card" style="display:none"><h2>Tables</h2>
  <div class="legend small"><span><i class="sw" style="border-color:#2878ff"></i>10.8 / Popper (DmdDevice.ini)</span><span><i class="sw" style="border-color:#be3cff"></i>VPX 10.9 now</span>
@@ -654,7 +658,7 @@ function fillSettings(s) {
   mark('ok-tables', s.tables_ok, 'found', 'not found'); mark('ok-dmddevice', s.dmddevice_ok, 'found', 'not found: the 10.8 / Popper positions are not shown');
   mark('ok-origin', s.origin_ok, 'from VPinballX.ini or entered', 'unknown: enter it, for example 4480,0'); mark('ok-ffmpeg', s.ffmpeg_ok, 'found', 'not found: enter the path to ffmpeg.exe');
 }
-const groups = r => !r.can ? 'none' : (r.note === 'applied' || String(r.note).startsWith('fixed earlier')) ? 'applied' : r.note === 'already there' ? 'same' : r.do ? 'clear' : 'look';
+const groups = r => !r.can ? 'none' : (r.applied_at && r.applied_match) ? 'applied' : r.note === 'already there' ? 'same' : r.do ? 'clear' : 'look';
 function drawRows() {
   const rows = S.rows || []; $('res-card').style.display = rows.length ? '' : 'none';
   if (!rows.length) return;
@@ -662,14 +666,16 @@ function drawRows() {
   BYNAME = {}; rows.forEach(r => BYNAME[r.table] = r); GLOBAL = (S.settings.adjust || [0,0,0,0]).slice();
   $('dl').href = '/api/export.zip?t=' + encodeURIComponent(TOKEN);
   const n = k => rows.filter(r => groups(r) === k).length;
-  const P = [['look','Need a look',n('look')],['clear','Clear boxes',n('clear')],['applied','Applied',n('applied')],['same','Already right',n('same')],['none','No box',n('none')],['all','All',rows.length]];
+  const P = [['look','Need a look',n('look')],['clear','Clear boxes',n('clear')],['applied','Fixed',n('applied')],['same','Already right',n('same')],['none','No box',n('none')],['all','All',rows.length]];
   if (!P.some(([k,,c]) => k === F && (c || k === 'all'))) F = n('look') ? 'look' : 'clear';
   $('pills').innerHTML = P.filter(([k,,c]) => c || k === 'all').map(([k,l,c]) => `<button data-f="${k}" class="${F === k ? 'on' : ''}">${l} (${c})</button>`).join('');
   $('pills').querySelectorAll('button').forEach(b => b.onclick = () => { F = b.dataset.f; drawRows(); });
   const shown = rows.filter(r => F === 'all' || groups(r) === F);
   $('rows').innerHTML = shown.map(r => `<tr>
     <td><input type="checkbox" class="tk" data-t="${esc(r.table)}" ${TICK.has(r.table) ? 'checked' : ''} ${r.can ? '' : 'disabled'}></td>
-    <td><strong>${esc(r.table)}</strong><div class="small muted">${esc(r.media || 'no (ScoreView) media')}</div>
+    <td><div>${r.applied_at ? (r.applied_match ? `<span class="chip applied" title="This app wrote this table's position, and it is still that">\u2713 Applied ${esc(r.applied_at)}</span>`
+        : `<span class="chip changed" title="This app wrote a position for this table on ${esc(r.applied_at)}, but it is different now">Applied ${esc(r.applied_at)}, changed since</span>`) : ''}${r.edited ? '<span class="chip edited" title="You nudged it, placed it by hand, chose a detection method or Use current setting">Edited</span>' : ''}</div>
+      <strong>${esc(r.table)}</strong><div class="small muted">${esc(r.media || 'no (ScoreView) media')}</div>
       <div class="small ${r.do ? 'ok' : r.can ? 'warn' : 'muted'}">${esc(r.note)}</div>
       <div class="small usecur" data-t="${esc(r.table)}" style="margin:4px 0">Use current setting:
         <label class="ck small" style="display:inline-flex;gap:4px"><input type="checkbox" class="uc" data-u="vpx" ${r.use === 'vpx' ? 'checked' : ''} ${r.vpx_r && r.vpx_r.length ? '' : 'disabled'}> VPX</label>
@@ -795,7 +801,8 @@ def self_test() -> None:
             out = handle(st, "/api/apply", {"tables": [r["table"]]})
             assert "Applied 1" in out["message"], out
             assert b"ScoreView.DMD = 96,396,1088,288" in (t / "Cirqus Voltaire (Bally 1997)" / "C.ini").read_bytes()
-            assert handle(st, "/api/state", {})["rows"][0]["note"] == "applied"
+            s_ap = handle(st, "/api/state", {})["rows"][0]
+            assert s_ap["note"] == "applied" and s_ap["applied_at"] and s_ap["applied_match"], s_ap
             assert "Put back 1" in handle(st, "/api/undo", {"tables": [r["table"]]})["message"]
             # a nudge for one table, and the edges of all: the new position follows at once and is saved
             core_file = core.HERE / core.ADJUST_FILE

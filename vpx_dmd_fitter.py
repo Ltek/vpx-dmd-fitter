@@ -624,9 +624,9 @@ def plan(tables: Path, a: argparse.Namespace, ffmpeg: str, prev_dir: Path | None
                         render_full(prev_dir, row["preview"], row["new"], a.screen, row["popper"], row["vpx_now"], box)
         settle(row, a)
         last = last_applied(folder)
-        row["applied_at"] = ""
-        if last and row.get("vpx_now") and list(last["after"]) == list(row["vpx_now"]):
-            row["applied_at"] = last.get("at", "")  # fixed by this app earlier, and still so
+        row["applied_at"] = last.get("at", "") if last else ""
+        row["applied_match"] = bool(last and row.get("vpx_now") and list(last["after"]) == list(row["vpx_now"]))
+        if row["applied_match"]:  # fixed by this app earlier, and still so
             if row.get("new") == list(row["vpx_now"]):
                 row["do"], row["note"] = False, "fixed earlier (applied by this app" + (f", {fmt_stamp(row['applied_at'])})" if row["applied_at"] else ")")
         rows.append(row)
