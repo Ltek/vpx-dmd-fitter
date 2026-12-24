@@ -1,5 +1,9 @@
 # Changelog
 
+## v2026.12.24.4
+
+- **The ZIP holds one folder, `vpxfitter`**, so you can copy it to the drive as it is (for example to `C:\vPinball\vpxfitter`). Before, the folder was named after the version. Updates work the same.
+
 ## v2026.12.24.3
 
 - **It searches for ffmpeg itself.** After `--ffmpeg`, the `tools` folder and PATH, it now searches the vPin's folders (`PinUPSystem` and the folder above the VPX install, where PinUP Popper puts its copy; then `C:\vPinball`, `C:\ffmpeg`, `C:\Tools` and the program folders), skipping the big table and media folders. It says which one it uses, and stops with a clear message when there is none.

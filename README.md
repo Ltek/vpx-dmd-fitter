@@ -32,7 +32,7 @@ FullDMD videos and images are all different: each draws its own dark box, in its
 
 ## Use
 
-Extract the ZIP on the vPin and open a Command Prompt in its folder:
+The ZIP holds one folder, `vpxfitter`. Copy it to the vPin (for example to `C:\vPinball\vpxfitter`) and open a Command Prompt in it:
 
 ```
 run_fitter.bat --only "Cirqus"            dry run for the tables whose folder name has "Cirqus"

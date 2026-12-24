@@ -19,7 +19,7 @@ python3 vpx_dmd_fitter.py --self-test >/dev/null
 
 rm -rf build release
 mkdir -p build release
-PORT="vpxfitter-$VERSION-portable"
+PORT="vpxfitter"
 mkdir -p "build/$PORT/python" "build/$PORT/tools"
 cp "${FILES[@]}" "build/$PORT/"
 curl -fsSL -o build/python-embed.zip "$PYTHON_EMBED_URL"
