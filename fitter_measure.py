@@ -18,6 +18,7 @@ SAMPLE_W, SAMPLE_H = 320, 180  # the picture is looked at this small (a 4x step 
 DARK = 28  # 0..255: at or below this a pixel counts as dark
 MIN_ASPECT = 2.2  # a DMD box is wide: 128x32 is 4:1, 192x64 is 3:1
 MIN_WIDTH_FRAC = 0.35  # and fills a good part of the screen's width
+STILLS = (".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp")  # one picture: no seek (-ss past its only frame gives nothing)
 
 
 def grab_gray(
@@ -32,8 +33,10 @@ def grab_gray(
 
     runner = run or subprocess.run
     best: bytearray | None = None
-    for t in times:
-        cmd = [ffmpeg, "-nostdin", "-v", "error", "-ss", str(t), "-i", media, "-frames:v", "1",
+    still = media.casefold().endswith(STILLS)
+    for t in ((0.0,) if still else times):
+        seek = [] if still else ["-ss", str(t)]
+        cmd = [ffmpeg, "-nostdin", "-v", "error", *seek, "-i", media, "-frames:v", "1",
                "-vf", f"scale={w}:{h}:flags=area", "-pix_fmt", "gray", "-f", "rawvideo", "-"]
         try:
             res = runner(cmd, capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
@@ -73,26 +76,25 @@ def _largest_rects(dark: list[list[bool]], w: int, h: int) -> list[tuple[int, in
     return found
 
 
-def _bounded_sides(dark: list[list[bool]], w: int, h: int, box: tuple[int, int, int, int], need: float = 0.85) -> tuple[int, list[str]]:
-    """How many sides of the box have a non-dark edge right outside them (a frame), and which touch the picture's edge."""
+def _bounded_sides(dark: list[list[bool]], w: int, h: int, box: tuple[int, int, int, int], need: float = 0.80,
+                   band: int = 4) -> tuple[int, list[str]]:
+    """How many sides of the box have a non-dark pixel within ``band`` pixels outside them along most of their length
+    (a frame, also a double line or one with rounded corners), and which sides touch the picture's edge."""
 
     x, y, bw, bh = box
     sides = 0
     edge: list[str] = []
-
-    def lit(px: int, py: int) -> bool:
-        return not dark[py][px]
-
-    for name, cells in (
-        ("top", [(x + i, y - 1) for i in range(bw)] if y > 0 else None),
-        ("bottom", [(x + i, y + bh) for i in range(bw)] if y + bh < h else None),
-        ("left", [(x - 1, y + j) for j in range(bh)] if x > 0 else None),
-        ("right", [(x + bw, y + j) for j in range(bh)] if x + bw < w else None),
-    ):
+    checks = (
+        ("top", [any(not dark[yy][x + i] for yy in range(max(0, y - band), y)) for i in range(bw)] if y > 0 else None),
+        ("bottom", [any(not dark[yy][x + i] for yy in range(y + bh, min(h, y + bh + band))) for i in range(bw)] if y + bh < h else None),
+        ("left", [any(not dark[y + j][xx] for xx in range(max(0, x - band), x)) for j in range(bh)] if x > 0 else None),
+        ("right", [any(not dark[y + j][xx] for xx in range(x + bw, min(w, x + bw + band))) for j in range(bh)] if x + bw < w else None),
+    )
+    for name, cells in checks:
         if cells is None:
             edge.append(name)  # the box runs to the picture's edge
             continue
-        if sum(1 for px, py in cells if lit(px, py)) >= need * len(cells):
+        if sum(cells) >= need * len(cells):
             sides += 1
     return sides, edge
 
@@ -121,8 +123,110 @@ def dark_box(gray: bytes, w: int = SAMPLE_W, h: int = SAMPLE_H, dark: int = DARK
     return {"x": x, "y": y, "w": bw, "h": bh, "sides": sides, "edge": edge, "aspect": round(bw / bh, 2), "image": [w, h]}
 
 
-def fit_dmd(box: dict[str, Any], screen: tuple[int, int] = (1280, 720), dmd_aspect: float | None = 4.0,
-            inset: float = 0.015) -> list[int]:
+LIT = 90  # 0..255: a frame line is at least this bright
+
+
+def _runs(vals: list[bool]) -> list[tuple[int, int]]:
+    out, start = [], None
+    for i, v in enumerate(vals + [False]):
+        if v and start is None:
+            start = i
+        elif not v and start is not None:
+            out.append((start, i - start))
+            start = None
+    return out
+
+
+def frame_box(gray: bytes, w: int = SAMPLE_W, h: int = SAMPLE_H, lit: int = LIT, dark: int = DARK,
+              min_aspect: float = 1.8, min_width_frac: float = MIN_WIDTH_FRAC, min_dark: float = 0.55) -> dict[str, Any] | None:
+    """The inside of the largest lit rectangular frame of DMD shape (lit lines on all four sides, the inside mostly dark),
+    so a logo or score digits drawn inside the box do not cut it.  Same dict as ``dark_box``, ``method`` = ``frame``."""
+
+    L = [[gray[y * w + x] >= lit for x in range(w)] for y in range(h)]
+    D = [[gray[y * w + x] <= dark for x in range(w)] for y in range(h)]
+    hlines: list[tuple[int, int, int]] = []  # (y, x0, x1)
+    for y in range(h):
+        for x0, n in _runs(L[y]):
+            if n >= min_width_frac * w:
+                hlines.append((y, x0, x0 + n))
+    best: tuple[int, int, int, int] | None = None
+    best_area = 0
+    for i, (ty, tx0, tx1) in enumerate(hlines):
+        for (by, bx0, bx1) in hlines[i + 1:]:
+            if by - ty < 6:
+                continue
+            x0, x1 = max(tx0, bx0), min(tx1, bx1)
+            if x1 - x0 < min_width_frac * w:
+                continue
+            # the left and right sides: a lit column near each end, spanning most of the height between the lines
+            def side(cands: range) -> int | None:
+                for x in cands:
+                    if sum(1 for y in range(ty, by + 1) if L[y][x]) >= 0.8 * (by - ty + 1):
+                        return x
+                return None
+            lx = side(range(x0, min(x0 + 12, x1)))
+            rx = side(range(x1 - 1, max(x1 - 13, x0), -1))
+            if lx is None or rx is None:
+                continue
+            # the inside: step in past the frame's own lit pixels
+            ix0, ix1, iy0, iy1 = lx + 1, rx, ty + 1, by
+            while ix0 < ix1 and sum(1 for y in range(iy0, iy1) if L[y][ix0]) > 0.5 * (iy1 - iy0):
+                ix0 += 1
+            while ix1 > ix0 and sum(1 for y in range(iy0, iy1) if L[y][ix1 - 1]) > 0.5 * (iy1 - iy0):
+                ix1 -= 1
+            while iy0 < iy1 and sum(1 for x in range(ix0, ix1) if L[iy0][x]) > 0.5 * (ix1 - ix0):
+                iy0 += 1
+            while iy1 > iy0 and sum(1 for x in range(ix0, ix1) if L[iy1 - 1][x]) > 0.5 * (ix1 - ix0):
+                iy1 -= 1
+            bw, bh = ix1 - ix0, iy1 - iy0
+            if bw < min_width_frac * w or bh < 4 or bw / bh < min_aspect or bw / bh > 8.0:
+                continue
+            area = bw * bh
+            if area <= best_area:
+                continue
+            darkn = sum(1 for y in range(iy0, iy1) for x in range(ix0, ix1) if D[y][x])
+            if darkn < min_dark * area:
+                continue
+            best, best_area = (ix0, iy0, bw, bh), area
+    if best is None:
+        return None
+    x, y, bw, bh = best
+    return {"x": x, "y": y, "w": bw, "h": bh, "sides": 4, "edge": [], "aspect": round(bw / bh, 2), "image": [w, h], "method": "frame"}
+
+
+def measure(gray: bytes, w: int = SAMPLE_W, h: int = SAMPLE_H) -> dict[str, Any] | None:
+    """The DMD's box: a lit frame first (``frame_box``), else the largest dark rectangle (``dark_box``)."""
+
+    db = dark_box(gray, w, h)
+    if db is not None:
+        db["method"] = "dark"
+        if db["sides"] >= 4:
+            return db  # a clean dark box closed all round: the most exact answer
+    fb = frame_box(gray, w, h)
+    if fb is None:
+        if db is not None and db["sides"] >= 3:
+            return db
+        lit_fb = frame_box(gray, w, h, lit=200, min_dark=0.0)  # a white frame round a bright, moving inside (the video plays in it)
+        if lit_fb is not None:
+            lit_fb["method"] = "frame-lit"
+            return lit_fb
+        return db
+    if db is not None and db["w"] * db["h"] > fb["w"] * fb["h"] * 1.05:
+        return db  # a dark box clearly bigger than the frame's inside: the frame is a smaller thing in the picture
+    return fb  # a logo, digits or a bright bit inside the box cut the dark box: the frame around it is the box
+
+
+def grow(rect: list[int], px: int, screen: tuple[int, int]) -> list[int]:
+    """``rect`` made ``px`` larger on every side (smaller when negative), kept on the screen."""
+
+    x, y, w, h = rect
+    x0, y0 = max(0, x - px), max(0, y - px)
+    x1, y1 = min(screen[0], x + w + px), min(screen[1], y + h + px)
+    return [x0, y0, max(1, x1 - x0), max(1, y1 - y0)]
+
+
+def fit_dmd(box: dict[str, Any], screen: tuple[int, int] = (1280, 720), dmd_aspect: float | None = None,
+            inset: float = 0.0) -> list[int]:
     """``[x, y, w, h]`` on the screen: a DMD of shape ``dmd_aspect`` (None: the whole box) inside ``box``, centered, with a
     small inset so it does not touch the frame."""
 
@@ -190,13 +294,33 @@ def self_test() -> None:
     assert b and (b["x"], b["y"], b["w"], b["h"]) == (24, 99, 272, 72), b
     assert grab_gray("ffmpeg", "m.mp4", run=lambda cmd, **k: R(b"")) is None  # a media shorter than the times
 
-    # fit: 4:1 inside a 4:1.0 box, scaled 4x to 1280x720, centered with an inset
+    # fit: by default the whole box, scaled 4x to 1280x720; or a 4:1 DMD centered in it
     box = {"x": 24, "y": 99, "w": 272, "h": 72, "image": [W, H], "sides": 4, "edge": [], "aspect": 3.78}
-    r = fit_dmd(box)
-    assert r[2] / r[3] == 4.0 or abs(r[2] / r[3] - 4.0) < 0.02, r
-    assert r[0] >= 96 and r[0] + r[2] <= 1184 and r[1] >= 396 and r[1] + r[3] <= 684, r
-    whole = fit_dmd(box, dmd_aspect=None, inset=0.0)
-    assert whole == [96, 396, 1088, 288], whole
+    assert fit_dmd(box) == [96, 396, 1088, 288], fit_dmd(box)
+    r = fit_dmd(box, dmd_aspect=4.0, inset=0.015)
+    assert abs(r[2] / r[3] - 4.0) < 0.02 and r[0] >= 96 and r[0] + r[2] <= 1184 and r[1] >= 396 and r[1] + r[3] <= 684, r
+    assert grow([96, 396, 1088, 288], 20, (1280, 720)) == [76, 376, 1128, 328]
+    assert grow([10, 600, 1260, 110], 20, (1280, 720)) == [0, 580, 1280, 140]  # kept on the screen
+
+    # a lit frame with a logo inside: the dark box is cut by the logo, the frame gives the whole inside
+    g = picture(40, [(20, 95, 280, 80, 230), (24, 99, 272, 72, 0), (60, 120, 200, 30, 220)])
+    m = measure(g)
+    assert m and m["method"] == "frame" and (m["x"], m["y"], m["w"], m["h"]) == (24, 99, 272, 72), m
+    # a clean dark box closed all round wins over the frame search
+    m = measure(picture(200, [(20, 95, 280, 80, 120), (24, 99, 272, 72, 0)]))
+    assert m and m["method"] == "dark" and m["sides"] == 4, m
+    # a frame round a bright inside (a video playing in it): found, but marked frame-lit
+    m = measure(picture(40, [(20, 95, 280, 80, 230), (24, 99, 272, 72, 150)]))
+    assert m and m["method"] == "frame-lit" and (m["x"], m["y"], m["w"], m["h"]) == (24, 99, 272, 72), m
+    # a double frame line (lit, dark gap, lit) still closes the dark box's sides
+    m = measure(picture(200, [(18, 93, 284, 84, 0), (20, 95, 280, 80, 120), (24, 99, 272, 72, 0)]))
+    assert m and m["sides"] == 4, m
+
+    # a still image is read once, without a seek
+    calls: list[list[str]] = []
+    f = picture(200, [(24, 99, 272, 72, 0)])
+    grab_gray("ffmpeg", "x.PNG", run=lambda cmd, **k: (calls.append(cmd), R(f))[1])
+    assert len(calls) == 1 and "-ss" not in calls[0], calls
     print("fitter_measure self-test passed")
 
 

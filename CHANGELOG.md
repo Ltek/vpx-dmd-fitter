@@ -1,5 +1,15 @@
 # Changelog
 
+## v2026.12.24.5
+
+From the first run on a real cabinet (175 tables):
+
+- **The DMD fills the box by default.** The 4:1 shape inside the box made most DMDs too small; the measured box matched a hand-tuned position within 2 pixels. `--aspect 4` keeps the old behaviour; `--grow N` makes every DMD N pixels larger on each side (negative: smaller).
+- **Frames are found too**, so a logo or score digits drawn inside the box (24, Ghostbusters, F-14, Inspector Gadget) no longer cut it: the inside of the lit frame is used. A white frame round a bright, moving inside is found as well, but only applied with `--force`.
+- **A frame with a double line or rounded corners counts as closed.** Before, only 37 of 175 tables were applied; on the same media about 120 now are.
+- **Still images (.png, .jpg) are read.** All 12 "ffmpeg could not read the media" were pictures: a seek past their only frame gave nothing.
+- The report has a **method** column (dark box, frame, frame-lit); the preview draws a frame in orange.
+
 ## v2026.12.24.4
 
 - **The ZIP holds one folder, `vpxfitter`**, so you can copy it to the drive as it is (for example to `C:\vPinball\vpxfitter`). Before, the folder was named after the version. Updates work the same.

@@ -18,17 +18,17 @@ FullDMD videos and images are all different: each draws its own dark box, in its
 ## What it does
 
 - Looks at each table's `medias\(ScoreView) *` video or image, takes a few small frames with ffmpeg and keeps the darkest value of every pixel, so animated bits do not close the box.
-- Finds the largest dark rectangle of DMD shape and checks how many of its sides are closed by a frame (4 is a clear box).
-- Places a DMD of the right shape (4:1 by default, `--aspect`, or the whole box with `--fill`) centered in it, scaled to your DMD screen (1280x720 by default).
+- Finds the largest dark rectangle of DMD shape and checks how many of its sides are closed by a frame (4 is a clear box). When a logo or score digits inside the box cut it, it finds the lit frame around them instead.
+- Puts the DMD over the whole box, scaled to your DMD screen (1280x720 by default). `--aspect 4` keeps a 4:1 DMD centered in the box instead; `--grow N` makes every DMD N pixels larger on each side.
 - Writes it where the table reads it: `[Plugin.MediaLoop] ScoreView.DMD` in the table's own `.ini`, and the ScoreView entry of a PuP pack's `displays.pup`.
 - A table with no (ScoreView) media, or no clear box, is listed and left alone.
 
 ## Safe by default
 
-- **A dry run first.** You get a CSV report and one picture per table with the dark box (green) and the proposed DMD (red) drawn on the media.
+- **A dry run first.** You get a CSV report and one picture per table with the box (green: a dark box, orange: a frame) and the proposed DMD (red) drawn on the media.
 - `--apply` writes. Every file is backed up into the table's `vpxwiz-backup` folder first, and written as a new file so a hardlink to 10.8 is never edited.
 - `--undo` puts everything back.
-- Only boxes closed on at least 3 sides are applied (`--min-sides`; `--force` to take the rest).
+- Only clear boxes are applied: a dark box closed on at least 3 sides (`--min-sides`), or a frame. `--force` takes the rest, after you checked their previews.
 
 ## Use
 

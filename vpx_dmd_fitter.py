@@ -190,7 +190,7 @@ def preview(path: Path, gray: bytes, box: dict[str, Any] | None, rect: list[int]
                     px[(y * w + x) * 3:(y * w + x) * 3 + 3] = bytes(col)
 
     if box:
-        frame(box["x"], box["y"], box["x"] + box["w"], box["y"] + box["h"], (0, 200, 0))
+        frame(box["x"], box["y"], box["x"] + box["w"], box["y"] + box["h"], (0, 200, 0) if box.get("method", "dark") == "dark" else (255, 140, 0))
     if rect:
         k = w / screen[0]
         frame(int(rect[0] * k), int(rect[1] * k), int((rect[0] + rect[2]) * k), int((rect[1] + rect[3]) * k), (230, 0, 0))
@@ -219,20 +219,27 @@ def plan(tables: Path, a: argparse.Namespace, ffmpeg: str, prev_dir: Path | None
             if gray is None:
                 row["note"] = "ffmpeg could not read the media: left alone" if ffmpeg else "ffmpeg not found: left alone"
             else:
-                box = fm.dark_box(gray)
+                box = fm.measure(gray)
                 row["box"] = box
                 if box is None:
-                    row["note"] = "no clear dark box in the media: place the DMD by hand"
+                    row["note"] = "no clear box in the media: place the DMD by hand"
                 else:
-                    new = fm.fit_dmd(box, a.screen, None if a.fill else a.aspect)
+                    new = fm.grow(fm.fit_dmd(box, a.screen, a.aspect), a.grow, a.screen)
                     row["new"] = new
-                    ok = box["sides"] >= a.min_sides
+                    method = box.get("method", "dark")
+                    ok = method == "frame" or (method == "dark" and box["sides"] >= a.min_sides)
                     row["do"] = ok or a.force
                     cur = row["now_ini"] or row["now_pup"]
-                    if cur and [int(x) for x in cur.split(",")] == new:
+                    if cur and re.fullmatch(r"\s*-?\d+\s*,\s*-?\d+\s*,\s*-?\d+\s*,\s*-?\d+\s*", cur) and [int(x) for x in cur.split(",")] == new:
                         row["do"], row["note"] = False, "already there"
+                    elif method == "frame":
+                        row["note"] = "fit to the frame (a logo or digits inside it)"
+                    elif method == "frame-lit":
+                        row["note"] = "a frame round a bright inside: check the preview; --force to apply"
+                    elif ok:
+                        row["note"] = "fit to the dark box"
                     else:
-                        row["note"] = ("fit to the box" if ok else f"box closed on only {box['sides']} side(s): check the preview; --force to apply")
+                        row["note"] = f"box closed on only {box['sides']} side(s): check the preview; --force to apply"
                 if prev_dir is not None:
                     prev_dir.mkdir(parents=True, exist_ok=True)
                     preview(prev_dir / (re.sub(r"[^\w.\- ]", "_", folder.name) + ".png"), gray, box, row["new"], a.screen)
@@ -408,8 +415,9 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Put each table's DMD in the dark box of its own FullDMD video or image.")
     ap.add_argument("--tables", default=r"C:\vPinball\VPinballX\Tables", help="the 10.9 Tables folder")
     ap.add_argument("--screen", type=parse_size, default=(1280, 720), help="the DMD screen's size")
-    ap.add_argument("--aspect", type=float, default=4.0, help="the DMD's shape, width / height (128x32 is 4)")
-    ap.add_argument("--fill", action="store_true", help="use the whole dark box instead of keeping the DMD's shape")
+    ap.add_argument("--aspect", type=float, default=None, help="keep this DMD shape (width / height, 128x32 is 4) centered in the box; default: the whole box")
+    ap.add_argument("--fill", action="store_true", help=argparse.SUPPRESS)  # the default since 2026.12.24.5
+    ap.add_argument("--grow", type=int, default=0, help="make the DMD this many pixels larger on every side (negative: smaller)")
     ap.add_argument("--min-sides", type=int, default=3, help="apply only boxes closed by a frame on at least this many sides (default 3)")
     ap.add_argument("--force", action="store_true", help="apply boxes with fewer closed sides too")
     ap.add_argument("--only", action="append", default=[], help="only tables whose folder name contains this (repeatable)")
@@ -474,11 +482,11 @@ def main(argv: list[str] | None = None) -> int:
     rep = HERE / "dmd-fitter-report.csv"
     with rep.open("w", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
-        w.writerow(["table", "media", "now (ini)", "now (displays.pup)", "box sides", "new", "action", "note"])
+        w.writerow(["table", "media", "now (ini)", "now (displays.pup)", "method", "box sides", "new", "action", "note"])
         for r in rows:
-            w.writerow([r["table"], r["media"], r["now_ini"], r["now_pup"], r["box"]["sides"] if r["box"] else "", ",".join(map(str, r["new"])) if r["new"] else "",
-                        "apply" if r["do"] else "leave", r["note"]])
-    print(f"Report: {rep}\nPreview pictures (green: the dark box, red: the DMD): {prev}")
+            w.writerow([r["table"], r["media"], r["now_ini"], r["now_pup"], (r["box"] or {}).get("method", ""), r["box"]["sides"] if r["box"] else "",
+                        ",".join(map(str, r["new"])) if r["new"] else "", "apply" if r["do"] else "leave", r["note"]])
+    print(f"Report: {rep}\nPreview pictures (green: the dark box, orange: a frame, red: the DMD): {prev}")
     if not a.apply:
         print("Dry run: nothing was changed. Add --apply to write.")
         return 0
@@ -562,11 +570,11 @@ def self_test() -> None:
             (f2 / "medias" / "(ScoreView) Plain.png").write_bytes(b"x")
             f3 = t / "NoMedia"
             f3.mkdir()
-            a = argparse.Namespace(only=[], screen=(1280, 720), aspect=4.0, fill=False, min_sides=3, force=False)
+            a = argparse.Namespace(only=[], screen=(1280, 720), aspect=None, fill=False, grow=0, min_sides=3, force=False)
             rows = {r["table"]: r for r in plan(t, a, "ffmpeg", t / "prev")}
             r1 = rows["Framed"]
-            assert r1["do"] and r1["box"]["sides"] == 4 and r1["new"][2] / r1["new"][3] == 4.0 or abs(r1["new"][2] / r1["new"][3] - 4.0) < 0.02, r1
-            assert not rows["Plain"]["do"] and "no clear dark box" in rows["Plain"]["note"], rows["Plain"]
+            assert r1["do"] and r1["box"]["sides"] == 4 and r1["new"] == [96, 396, 1088, 288], r1
+            assert not rows["Plain"]["do"] and "no clear box" in rows["Plain"]["note"], rows["Plain"]
             assert not rows["NoMedia"]["do"] and "no (ScoreView) media" in rows["NoMedia"]["note"]
             assert (t / "prev" / "Framed.png").read_bytes().startswith(b"\x89PNG")
             before = src.read_bytes()
