@@ -143,12 +143,20 @@ def frame_box(gray: bytes, w: int = SAMPLE_W, h: int = SAMPLE_H, lit: int = LIT,
     so a logo or score digits drawn inside the box do not cut it.  Same dict as ``dark_box``, ``method`` = ``frame``."""
 
     L = [[gray[y * w + x] >= lit for x in range(w)] for y in range(h)]
+    SL = L if lit <= LIT else [[gray[y * w + x] >= LIT for x in range(w)] for y in range(h)]  # the sides: a softer glow counts
     D = [[gray[y * w + x] <= dark for x in range(w)] for y in range(h)]
     hlines: list[tuple[int, int, int]] = []  # (y, x0, x1)
+    gap = int(0.15 * w)  # a figure or a light standing in front of the frame may break its line
     for y in range(h):
+        merged: list[list[int]] = []  # [x0, x1, lit]
         for x0, n in _runs(L[y]):
-            if n >= min_width_frac * w:
-                hlines.append((y, x0, x0 + n))
+            if merged and x0 - merged[-1][1] <= gap:
+                merged[-1][1], merged[-1][2] = x0 + n, merged[-1][2] + n
+            else:
+                merged.append([x0, x0 + n, n])
+        for x0, x1, lit_n in merged:
+            if x1 - x0 >= min_width_frac * w and lit_n >= 0.7 * (x1 - x0):
+                hlines.append((y, x0, x1))
     best: tuple[int, int, int, int] | None = None
     best_area = 0
     for i, (ty, tx0, tx1) in enumerate(hlines):
@@ -161,7 +169,7 @@ def frame_box(gray: bytes, w: int = SAMPLE_W, h: int = SAMPLE_H, lit: int = LIT,
             # the left and right sides: a lit column near each end, spanning most of the height between the lines
             def side(cands: range) -> int | None:
                 for x in cands:
-                    if sum(1 for y in range(ty, by + 1) if L[y][x]) >= 0.8 * (by - ty + 1):
+                    if sum(1 for y in range(ty, by + 1) if SL[y][x]) >= 0.7 * (by - ty + 1):
                         return x
                 return None
             lx = side(range(x0, min(x0 + 12, x1)))
@@ -194,19 +202,35 @@ def frame_box(gray: bytes, w: int = SAMPLE_W, h: int = SAMPLE_H, lit: int = LIT,
     return {"x": x, "y": y, "w": bw, "h": bh, "sides": 4, "edge": [], "aspect": round(bw / bh, 2), "image": [w, h], "method": "frame"}
 
 
-def measure(gray: bytes, w: int = SAMPLE_W, h: int = SAMPLE_H) -> dict[str, Any] | None:
-    """The DMD's box: a lit frame first (``frame_box``), else the largest dark rectangle (``dark_box``)."""
+METHODS = ("auto", "dark", "frame", "frame-lit")
 
-    db = dark_box(gray, w, h)
+
+def measure(gray: bytes, w: int = SAMPLE_W, h: int = SAMPLE_H, method: str = "auto", dark: int = DARK) -> dict[str, Any] | None:
+    """The DMD's box.  ``auto``: a clean dark box, else a lit frame, else a white frame round a bright inside.
+    ``dark`` / ``frame`` / ``frame-lit``: only that way (the page's "Detect again")."""
+
+    if method == "dark":
+        db = dark_box(gray, w, h, dark=dark)
+        if db is not None:
+            db["method"] = "dark"
+        return db
+    if method == "frame":
+        return frame_box(gray, w, h, dark=dark)
+    if method == "frame-lit":
+        fb = frame_box(gray, w, h, lit=200, dark=dark, min_dark=0.0)
+        if fb is not None:
+            fb["method"] = "frame-lit"
+        return fb
+    db = dark_box(gray, w, h, dark=dark)
     if db is not None:
         db["method"] = "dark"
         if db["sides"] >= 4:
             return db  # a clean dark box closed all round: the most exact answer
-    fb = frame_box(gray, w, h)
+    fb = frame_box(gray, w, h, dark=dark)
     if fb is None:
         if db is not None and db["sides"] >= 3:
             return db
-        lit_fb = frame_box(gray, w, h, lit=200, min_dark=0.0)  # a white frame round a bright, moving inside (the video plays in it)
+        lit_fb = frame_box(gray, w, h, lit=200, dark=dark, min_dark=0.0)  # a white frame round a bright, moving inside (the video plays in it)
         if lit_fb is not None:
             lit_fb["method"] = "frame-lit"
             return lit_fb
@@ -312,6 +336,13 @@ def self_test() -> None:
     # a frame round a bright inside (a video playing in it): found, but marked frame-lit
     m = measure(picture(40, [(20, 95, 280, 80, 230), (24, 99, 272, 72, 150)]))
     assert m and m["method"] == "frame-lit" and (m["x"], m["y"], m["w"], m["h"]) == (24, 99, 272, 72), m
+    # a white frame with a figure standing in front of it, breaking the top line (JP's IT): the frame is still found
+    it = picture(30, [(20, 95, 280, 80, 240), (24, 99, 272, 72, 20), (140, 60, 30, 110, 170)])
+    m = measure(it)
+    assert m and m["method"] in ("frame", "frame-lit") and (m["x"], m["y"], m["w"], m["h"]) == (24, 99, 272, 72), m
+    assert measure(it, method="dark") is None or measure(it, method="dark")["method"] == "dark"
+    assert measure(picture(150, [(20, 95, 280, 80, 120), (24, 99, 272, 72, 0)]), method="frame-lit") is None  # no white frame
+
     # a double frame line (lit, dark gap, lit) still closes the dark box's sides
     m = measure(picture(200, [(18, 93, 284, 84, 0), (20, 95, 280, 80, 120), (24, 99, 272, 72, 0)]))
     assert m and m["sides"] == 4, m

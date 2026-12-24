@@ -388,19 +388,46 @@ def adjust(rect: list[int], sides: list[int], screen: tuple[int, int]) -> list[i
     return [x0, y0, max(1, x1 - x0), max(1, y1 - y0)]
 
 
-def load_table_adjust(path: Path | None = None) -> dict[str, list[int]]:
+def _table_entry(v: Any) -> dict[str, Any]:
+    """One table's saved settings: ``{"adj": [t, r, b, l], "manual": [x, y, w, h] or None, "method": "auto"}``
+    (a plain ``[t, r, b, l]`` list is the older form)."""
+
+    if isinstance(v, list) and len(v) == 4:
+        return {"adj": [int(x) for x in v], "manual": None, "method": "auto"}
+    if not isinstance(v, dict):
+        return {"adj": [0, 0, 0, 0], "manual": None, "method": "auto"}
+    adj = v.get("adj") if isinstance(v.get("adj"), list) and len(v["adj"]) == 4 else [0, 0, 0, 0]
+    man = v.get("manual") if isinstance(v.get("manual"), list) and len(v["manual"]) == 4 else None
+    meth = v.get("method") if v.get("method") in fm.METHODS else "auto"
+    return {"adj": [int(x) for x in adj], "manual": [int(x) for x in man] if man else None, "method": meth}
+
+
+def load_table_settings(path: Path | None = None) -> dict[str, dict[str, Any]]:
     p = path or HERE / ADJUST_FILE
     try:
         data = json.loads(p.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
-    return {str(k): [int(x) for x in v][:4] for k, v in data.items() if isinstance(v, list) and len(v) == 4} if isinstance(data, dict) else {}
+    return {str(k): _table_entry(v) for k, v in data.items()} if isinstance(data, dict) else {}
+
+
+def save_table_settings(data: dict[str, dict[str, Any]], path: Path | None = None) -> None:
+    p = path or HERE / ADJUST_FILE
+    keep = {}
+    for k, v in sorted(data.items()):
+        e = _table_entry(v)
+        if any(e["adj"]) or e["manual"] or e["method"] != "auto":
+            keep[k] = e
+    p.write_text(json.dumps(keep, indent=1), encoding="utf-8")
+
+
+def load_table_adjust(path: Path | None = None) -> dict[str, list[int]]:
+    """Only the nudges (older callers)."""
+    return {k: v["adj"] for k, v in load_table_settings(path).items() if any(v["adj"])}
 
 
 def save_table_adjust(data: dict[str, list[int]], path: Path | None = None) -> None:
-    p = path or HERE / ADJUST_FILE
-    keep = {k: v for k, v in sorted(data.items()) if any(v)}
-    p.write_text(json.dumps(keep, indent=1), encoding="utf-8")
+    save_table_settings({k: {"adj": v} for k, v in data.items()}, path)
 
 
 def global_sides(a: argparse.Namespace) -> list[int]:
@@ -410,11 +437,15 @@ def global_sides(a: argparse.Namespace) -> list[int]:
 
 
 def new_rect(row: dict[str, Any], a: argparse.Namespace) -> list[int] | None:
-    """The DMD to write: the fitted box, moved by the global sides and the table's own nudge."""
+    """The DMD to write: the box placed by hand (with the table's nudge), else the fitted box moved by the global
+    sides and the table's nudge."""
 
+    t = row.get("adj") or [0, 0, 0, 0]
+    if row.get("manual"):
+        return adjust(row["manual"], t, a.screen)
     if not row.get("base"):
         return None
-    g, t = global_sides(a), row.get("adj") or [0, 0, 0, 0]
+    g = global_sides(a)
     return adjust(row["base"], [g[i] + t[i] for i in range(4)], a.screen)
 
 
@@ -438,17 +469,20 @@ def write_report(rows: list[dict[str, Any]], path: Path, a: argparse.Namespace) 
 # --------------------------------------------------------------------------- plan
 
 def plan(tables: Path, a: argparse.Namespace, ffmpeg: str, prev_dir: Path | None, progress: Any = None,
-         dd: dict[str, dict[str, int]] | None = None, origin: tuple[int, int] | None = None) -> list[dict[str, Any]]:
+         dd: dict[str, dict[str, int]] | None = None, origin: tuple[int, int] | None = None, names: list[str] | None = None) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
-    tadj = getattr(a, "table_adjust", None)
-    if tadj is None:
-        tadj = load_table_adjust()
-    folders = [p for p in sorted(tables.iterdir()) if p.is_dir() and (not a.only or any(o.casefold() in p.name.casefold() for o in a.only))]
+    tset = getattr(a, "table_settings", None)
+    if tset is None:
+        tset = load_table_settings()
+    only = getattr(a, "only", None) or []
+    folders = [p for p in sorted(tables.iterdir()) if p.is_dir() and (names is None or p.name in names)
+               and (names is not None or not only or any(o.casefold() in p.name.casefold() for o in only))]
     for n, folder in enumerate(folders, 1):
         if progress is not None:
             progress(n, len(folders), folder.name)
         media = scoreview_media(folder)
-        row: dict[str, Any] = {"table": folder.name, "folder": str(folder), "media": media.name if media else "", "box": None, "new": None,
+        ts = _table_entry(tset.get(folder.name))
+        row: dict[str, Any] = {"adj": list(ts["adj"]), "manual": ts["manual"], "pick": ts["method"], "table": folder.name, "folder": str(folder), "media": media.name if media else "", "box": None, "new": None,
                                "do": False, "note": "", "now_ini": "", "now_pup": ""}
         ini = read_ini_dmd(folder)
         pups = pup_displays(folder)
@@ -465,13 +499,12 @@ def plan(tables: Path, a: argparse.Namespace, ffmpeg: str, prev_dir: Path | None
             if gray is None:
                 row["note"] = "ffmpeg could not read the media: left alone" if ffmpeg else "ffmpeg not found: left alone"
             else:
-                box = fm.measure(gray)
+                box = fm.measure(gray, method=ts["method"])
                 row["box"] = box
                 if box is None:
                     row["note"] = "no clear box in the media: place the DMD by hand"
                 else:
                     row["base"] = fm.fit_dmd(box, a.screen, a.aspect)
-                    row["adj"] = list(tadj.get(folder.name, [0, 0, 0, 0]))
                     new = new_rect(row, a)
                     row["new"] = new
                     method = box.get("method", "dark")
@@ -488,11 +521,16 @@ def plan(tables: Path, a: argparse.Namespace, ffmpeg: str, prev_dir: Path | None
                         row["note"] = "fit to the dark box"
                     else:
                         row["note"] = f"box closed on only {box['sides']} side(s): check the preview; --force to apply"
+                if row.get("manual"):
+                    row["new"] = new_rect(row, a)
                 if prev_dir is not None:
                     prev_dir.mkdir(parents=True, exist_ok=True)
                     row["preview"] = preview_name(folder.name)
                     preview(prev_dir / row["preview"], gray, box, row["new"], a.screen,
                             row["popper"], row["vpx_now"])
+        if row.get("manual"):
+            row["new"] = new_rect(row, a)
+            row["do"], row["note"] = True, "placed by hand"
         rows.append(row)
     return rows
 

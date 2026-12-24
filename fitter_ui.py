@@ -44,7 +44,7 @@ class State:
         self.stop = threading.Event()
         self.restart = False
         self.update: dict[str, Any] | None = None
-        a.table_adjust = core.load_table_adjust()
+        a.table_settings = core.load_table_settings()
         if not getattr(a, "adjust", None):
             a.adjust = [0, 0, 0, 0]
 
@@ -70,7 +70,8 @@ def _row_out(r: dict[str, Any]) -> dict[str, Any]:
     return {"table": r["table"], "media": r["media"], "popper": f(r.get("popper")), "popper_from": r.get("popper_from", ""),
             "vpx": f(r.get("vpx_now")), "vpx_from": r.get("vpx_from", ""), "new": f(r.get("new")), "method": (r.get("box") or {}).get("method", ""),
             "sides": (r.get("box") or {}).get("sides", ""), "do": bool(r.get("do")), "note": r.get("note", ""), "preview": r.get("preview", ""),
-            "can": bool(r.get("new")), "base": r.get("base") or [], "adj": r.get("adj") or [0, 0, 0, 0]}
+            "can": bool(r.get("new")), "base": r.get("base") or [], "adj": r.get("adj") or [0, 0, 0, 0],
+            "manual": r.get("manual") or [], "pick": r.get("pick", "auto")}
 
 
 def _apply_settings(st: State, body: dict[str, Any]) -> None:
@@ -185,20 +186,47 @@ def handle(st: State, path: str, body: dict[str, Any]) -> dict[str, Any]:
         only = [str(x) for x in (body.get("only") or []) if str(x).strip()]
         threading.Thread(target=_scan, args=(st, only), daemon=True).start()
         return {"ok": True}
-    if path == "/api/nudge":
+    if path in ("/api/nudge", "/api/table"):
+        # one table's own settings: "adj" (each edge), "manual" (a box placed by hand, or null to go back to the
+        # detected one), "method" (how to detect it: re-detects that table)
         name = str(body.get("table") or "")
-        v = body.get("adj")
-        adj = [int(x or 0) for x in v][:4] if isinstance(v, list) and len(v) == 4 else [0, 0, 0, 0]
         with st.lock:
             row = next((r for r in st.rows if r["table"] == name), None)
-            if row is None or not row.get("base"):
-                raise ValueError("Scan that table first.")
-            row["adj"] = adj
+        if row is None:
+            raise ValueError("Scan that table first.")
+        ent = core._table_entry(a.table_settings.get(name))
+        if "adj" in body:
+            v = body["adj"]
+            ent["adj"] = [int(x or 0) for x in v][:4] if isinstance(v, list) and len(v) == 4 else [0, 0, 0, 0]
+        if "manual" in body:
+            m = body["manual"]
+            ent["manual"] = [max(0, int(x)) for x in m][:4] if isinstance(m, list) and len(m) == 4 and int(m[2]) > 0 and int(m[3]) > 0 else None
+        redetect = "method" in body and body["method"] in core.fm.METHODS and body["method"] != ent["method"]
+        if "method" in body and body["method"] in core.fm.METHODS:
+            ent["method"] = body["method"]
+        if redetect:
+            ent["manual"] = None  # a new detection replaces a box placed by hand
+        a.table_settings[name] = ent
+        core.save_table_settings(a.table_settings)
+        if redetect or body.get("redetect"):
+            tables = Path(a.tables)
+            ff = core.find_ffmpeg(a.ffmpeg, tables)
+            if not ff:
+                raise ValueError("ffmpeg was not found.")
+            new_rows = core.plan(tables, a, ff, core.HERE / "dmd-fitter-preview", None, core.read_dmddevice(core.find_dmddevice(a.dmddevice, tables)),
+                                 core.dmd_origin(a.dmd_origin, tables), names=[name])
+            if not new_rows:
+                raise ValueError("That table folder is gone.")
+            nr = new_rows[0]
+            nr["rendered"] = list(nr["new"]) if nr.get("new") else None
+            with st.lock:
+                st.rows = [nr if r["table"] == name else r for r in st.rows]
+            return {"row": _row_out(nr), "redetected": True}
+        with st.lock:
+            row["adj"], row["manual"], row["pick"] = ent["adj"], ent["manual"], ent["method"]
             row["new"] = core.new_rect(row, a)
-            a.table_adjust[name] = adj
-            if not any(adj):
-                a.table_adjust.pop(name, None)
-            core.save_table_adjust(a.table_adjust)
+            if ent["manual"]:
+                row["do"], row["note"] = True, "placed by hand"
             return {"row": _row_out(row)}
     if path in ("/api/apply", "/api/undo", "/api/launch"):
         names = [str(x) for x in (body.get("tables") or [])]
@@ -385,6 +413,8 @@ progress{width:260px}
 #modal .pv.big{width:min(1280px,92vw);height:auto;aspect-ratio:16/9;cursor:default}#modal .pv.big img{width:100%;height:100%}
 #modal .ctl{display:grid;grid-template-columns:repeat(4,auto) 1fr;gap:6px 14px;align-items:center;margin-top:10px}
 #modal .side{display:flex;align-items:center;gap:4px}#modal .side input{width:64px}#modal .side button{padding:2px 9px}
+#modal .pv.big .red{pointer-events:auto;cursor:move;background:rgba(255,42,42,.06)}#modal .pv.big{cursor:crosshair;user-select:none;touch-action:none}
+#modal kbd{border:1px solid var(--border);border-radius:4px;padding:0 5px;font-size:11px;background:#0f131a}
 </style></head><body>
 <header><h1>VPX DMD Fitter</h1><span id="ver" class="small muted"></span><span id="upd" class="small"></span>
 <button id="upd-btn" style="display:none">Update &amp; restart</button></header>
@@ -423,20 +453,30 @@ progress{width:260px}
 </main>
 <div id="modal"><div class="box"><div class="row" style="margin:0 0 8px"><strong id="m-title" style="flex:1"></strong><button id="m-close">Close</button></div>
  <div class="pv big" id="m-pv"><img id="m-img" alt=""><div class="red"></div></div>
+ <div class="small" id="m-note" style="margin-top:6px"></div>
  <div class="ctl" id="m-ctl"></div>
  <div class="row small"><span style="color:#5b9bff">10.8 / Popper: <span id="m-pop"></span></span><span style="color:#cf7bff">VPX now: <span id="m-vpx"></span></span>
   <span style="color:#ff6b6b">New: <span class="nw" id="m-new"></span></span><span class="muted">+ moves that edge out. Saved for this table as you change it.</span></div>
- <div class="row"><button id="m-reset">Reset this table</button><button class="primary" id="m-al">Apply &amp; launch</button><button id="m-apply">Apply</button></div>
+ <div class="row"><button id="m-ch">Center horizontally</button><button id="m-cv">Center vertically</button>
+  <span class="small muted">on the video</span>
+  <span style="flex:1"></span>
+  <label class="ck small" style="gap:6px">Detect with <select id="m-method"><option value="auto">Automatic</option><option value="dark">The dark box</option>
+   <option value="frame">A frame (dark inside, a logo or digits allowed)</option><option value="frame-lit">A white frame round a bright inside</option></select></label>
+  <button id="m-redetect">Detect again</button></div>
+ <div class="small muted">Drag the red box to move it, drag one of its edges to push or pull that side, or drag outside it to draw a new one.
+  Keys: <kbd>&larr;</kbd><kbd>&uarr;</kbd><kbd>&rarr;</kbd><kbd>&darr;</kbd> move 1 px (<kbd>Shift</kbd> 10 px); <kbd>Ctrl</kbd>+arrows make it wider / narrower, taller / shorter; <kbd>Esc</kbd> closes.</div>
+ <div class="row"><button id="m-reset">Back to the detected box</button><span style="flex:1"></span><button id="m-apply">Apply</button><button class="primary" id="m-al">Apply &amp; launch</button></div>
 </div></div>
 <script>
 const TOKEN = "__TOKEN__";
 let S = null, F = 'look', TICK = new Set(), SEEN = false, GLOBAL = [0,0,0,0], GT = null, NT = {}, BYNAME = {};
 const SCREEN = () => (S && S.settings && S.settings.screen || '1280x720').split('x').map(Number);
 function rectOf(row) {
-  if (!row.base || row.base.length !== 4) return null;
-  const [W, H] = SCREEN(), a = row.adj || [0,0,0,0], g = GLOBAL, s = [0,1,2,3].map(i => (g[i] || 0) + (a[i] || 0));
-  const x0 = Math.max(0, row.base[0] - s[3]), y0 = Math.max(0, row.base[1] - s[0]);
-  const x1 = Math.min(W, row.base[0] + row.base[2] + s[1]), y1 = Math.min(H, row.base[1] + row.base[3] + s[2]);
+  const man = row.manual && row.manual.length === 4, b = man ? row.manual : row.base;
+  if (!b || b.length !== 4) return null;
+  const [W, H] = SCREEN(), a = row.adj || [0,0,0,0], g = man ? [0,0,0,0] : GLOBAL, s = [0,1,2,3].map(i => (g[i] || 0) + (a[i] || 0));
+  const x0 = Math.max(0, b[0] - s[3]), y0 = Math.max(0, b[1] - s[0]);
+  const x1 = Math.min(W, b[0] + b[2] + s[1]), y1 = Math.min(H, b[1] + b[3] + s[2]);
   return [x0, y0, Math.max(1, x1 - x0), Math.max(1, y1 - y0)];
 }
 function live(row) {
@@ -449,7 +489,18 @@ function live(row) {
 function liveAll() { (S && S.rows || []).forEach(live); }
 let MT = null;
 function sendNudge(row) {
-  clearTimeout(NT[row.table]); NT[row.table] = setTimeout(() => guard(async () => { const r = await api('/api/nudge', {table:row.table, adj:row.adj}); Object.assign(row, r.row); live(row); syncInputs(row); }), 350);
+  clearTimeout(NT[row.table]); NT[row.table] = setTimeout(() => guard(async () => {
+    const r = await api('/api/table', {table:row.table, adj:row.adj, manual:(row.manual && row.manual.length === 4) ? row.manual : null});
+    Object.assign(row, r.row); live(row); syncInputs(row); if (MT === row.table) modalInfo(row); }), 350);
+}
+function placeManual(row, r) {  // the box as shown becomes the box placed by hand; the nudges are folded into it
+  const [W, H] = SCREEN();
+  const x = Math.max(0, Math.min(W - 1, Math.round(r[0]))), y = Math.max(0, Math.min(H - 1, Math.round(r[1])));
+  row.manual = [x, y, Math.max(8, Math.min(W - x, Math.round(r[2]))), Math.max(4, Math.min(H - y, Math.round(r[3])))];
+  row.adj = [0,0,0,0]; live(row); syncInputs(row); sendNudge(row);
+}
+function modalInfo(row) {
+  $('m-note').textContent = row.note || ''; $('m-method').value = row.pick || 'auto';
 }
 function syncInputs(row) {
   document.querySelectorAll('.nudge').forEach(box => { if (box.dataset.t === row.table) box.querySelectorAll('.nd').forEach(x => { if (document.activeElement !== x) x.value = row.adj[+x.dataset.i]; }); });
@@ -460,21 +511,65 @@ function openModal(t) {
   $('m-title').textContent = t; $('m-pv').dataset.t = t; $('m-new').dataset.t = t;
   $('m-img').src = '/preview/base/' + encodeURIComponent(row.preview) + '?t=' + encodeURIComponent(S.job.done_at || '');
   $('m-pop').textContent = row.popper || '-'; $('m-vpx').textContent = row.vpx || '-';
-  const can = row.can;
+  const can = !!row.preview;  // a table whose box was not found can still get one drawn by hand
   $('m-ctl').innerHTML = can ? ['Top','Right','Bottom','Left'].map((l, i) => `<span class="side">${l} <button data-i="${i}" data-d="-1">−</button>
     <input type="number" data-i="${i}" value="${row.adj[i]}"><button data-i="${i}" data-d="1">+</button></span>`).join('') + '<span class="small muted">Shift+click: 5 px</span>'
-    : '<span class="muted">No box was found for this table, so there is nothing to adjust.</span>';
+    : '<span class="muted">The media could not be read, so there is no picture to place the DMD on.</span>';
   const set = (i, v) => { row.adj[i] = v; live(row); syncInputs(row); sendNudge(row); };
   $('m-ctl').querySelectorAll('button').forEach(b => b.onclick = e => set(+b.dataset.i, (row.adj[+b.dataset.i] || 0) + (+b.dataset.d) * (e.shiftKey ? 5 : 1)));
   $('m-ctl').querySelectorAll('input').forEach(x => x.oninput = () => set(+x.dataset.i, parseInt(x.value || '0', 10)));
-  ['m-reset','m-al','m-apply'].forEach(id => $(id).disabled = !can);
+  ['m-reset','m-al','m-apply','m-ch','m-cv'].forEach(id => $(id).disabled = !can);
+  modalInfo(row);
   $('modal').style.display = 'flex'; live(row);
 }
+// drag in the large picture: inside the red box moves it, near an edge moves that edge, outside draws a new box
+(() => {
+  const pv = $('m-pv'); let drag = null;
+  const toScreen = e => { const b = pv.getBoundingClientRect(), [W, H] = SCREEN(); return [(e.clientX - b.left) / b.width * W, (e.clientY - b.top) / b.height * H, W / b.width]; };
+  const edgeAt = (r, x, y, k) => { const m = 8 * k, e = [];
+    if (Math.abs(y - r[1]) <= m) e.push('t'); if (Math.abs(y - (r[1] + r[3])) <= m) e.push('b');
+    if (Math.abs(x - r[0]) <= m) e.push('l'); if (Math.abs(x - (r[0] + r[2])) <= m) e.push('r'); return e; };
+  pv.addEventListener('pointermove', e => {
+    const row = BYNAME[MT]; if (!row || !row.preview) return;
+    if (!drag) { const r = rectOf(row); if (!r) return; const [x, y, k] = toScreen(e), ed = edgeAt(r, x, y, k);
+      const inside = x > r[0] && x < r[0] + r[2] && y > r[1] && y < r[1] + r[3];
+      pv.querySelector('.red').style.cursor = pv.style.cursor = ed.length ? ({t:'ns-resize',b:'ns-resize',l:'ew-resize',r:'ew-resize'})[ed[0]] : inside ? 'move' : 'crosshair'; return; }
+    const [x, y] = toScreen(e), d = drag, dx = x - d.x, dy = y - d.y; let [rx, ry, rw, rh] = d.r;
+    if (d.mode === 'new') { rx = Math.min(d.x, x); ry = Math.min(d.y, y); rw = Math.abs(x - d.x); rh = Math.abs(y - d.y); }
+    else if (d.mode === 'move') { rx += dx; ry += dy; }
+    else { if (d.edges.includes('l')) { rx += dx; rw -= dx; } if (d.edges.includes('r')) rw += dx; if (d.edges.includes('t')) { ry += dy; rh -= dy; } if (d.edges.includes('b')) rh += dy; }
+    d.cur = [rx, ry, Math.max(8, rw), Math.max(4, rh)];
+    row.manual = d.cur.map(Math.round); row.adj = [0,0,0,0]; live(row);
+  });
+  pv.addEventListener('pointerdown', e => {
+    const row = BYNAME[MT]; if (!row || !row.preview) return; e.preventDefault(); pv.setPointerCapture(e.pointerId);
+    const r = rectOf(row), [x, y, k] = toScreen(e), ed = r ? edgeAt(r, x, y, k) : [];
+    const inside = r && x > r[0] && x < r[0] + r[2] && y > r[1] && y < r[1] + r[3];
+    drag = {x, y, r: r || [x, y, 1, 1], mode: ed.length ? 'edge' : inside ? 'move' : 'new', edges: ed, cur: null};
+  });
+  const end = () => { if (!drag) return; const row = BYNAME[MT], d = drag; drag = null; if (row && d.cur) placeManual(row, d.cur); };
+  pv.addEventListener('pointerup', end); pv.addEventListener('pointercancel', end);
+})();
+document.addEventListener('keydown', e => {
+  if (!MT || !e.key.startsWith('Arrow') || (document.activeElement && ['INPUT','SELECT'].includes(document.activeElement.tagName))) return;
+  const row = BYNAME[MT]; if (!row || !row.preview) return; e.preventDefault();
+  const r = rectOf(row); if (!r) return; const st = e.shiftKey ? 10 : 1, k = e.key;
+  if (e.ctrlKey || e.metaKey) { if (k === 'ArrowRight') r[2] += st; if (k === 'ArrowLeft') r[2] -= st; if (k === 'ArrowDown') r[3] += st; if (k === 'ArrowUp') r[3] -= st; }
+  else { if (k === 'ArrowRight') r[0] += st; if (k === 'ArrowLeft') r[0] -= st; if (k === 'ArrowDown') r[1] += st; if (k === 'ArrowUp') r[1] -= st; }
+  placeManual(row, r);
+});
+$('m-ch').onclick = () => { const row = BYNAME[MT], r = row && rectOf(row); if (!r) return; const [W] = SCREEN(); r[0] = (W - r[2]) / 2; placeManual(row, r); };
+$('m-cv').onclick = () => { const row = BYNAME[MT], r = row && rectOf(row); if (!r) return; const [, H] = SCREEN(); r[1] = (H - r[3]) / 2; placeManual(row, r); };
+$('m-redetect').onclick = () => guard(async () => {
+  const t = MT, row = BYNAME[t]; if (!row) return; $('m-redetect').disabled = true; banner('Detecting ' + t + ' again ...');
+  try { const r = await api('/api/table', {table:t, method:$('m-method').value, redetect:true}); Object.assign(row, r.row); banner('');
+    S.job.done_at = String(Date.now()); drawRows(); openModal(t); } finally { $('m-redetect').disabled = false; }
+});
 function closeModal() { $('modal').style.display = 'none'; MT = null; }
 $('m-close').onclick = closeModal;
 $('modal').onclick = e => { if (e.target === $('modal')) closeModal(); };
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && MT) closeModal(); });
-$('m-reset').onclick = () => { const row = BYNAME[MT]; if (!row) return; row.adj = [0,0,0,0]; live(row); syncInputs(row); sendNudge(row); };
+$('m-reset').onclick = () => { const row = BYNAME[MT]; if (!row) return; row.adj = [0,0,0,0]; row.manual = []; live(row); syncInputs(row); sendNudge(row); };
 $('m-apply').onclick = () => guard(async () => { const r = await api('/api/apply', {tables:[MT]}); banner(r.message, 'ok'); const t = MT; await refresh(); openModal(t); });
 $('m-al').onclick = () => guard(async () => { const r = await api('/api/launch', {tables:[MT], apply_first:true}); banner('Applied, then: ' + r.message, 'ok'); const t = MT; await refresh(); openModal(t); });
 const $ = id => document.getElementById(id);
@@ -641,13 +736,28 @@ def self_test() -> None:
             try:
                 rr = handle(st, "/api/nudge", {"table": r["table"], "adj": [4, 0, 0, -6]})["row"]
                 assert rr["new"] == "102,392,1082,292" and rr["adj"] == [4, 0, 0, -6], rr
-                assert core.load_table_adjust()[r["table"]] == [4, 0, 0, -6]
+                assert core.load_table_settings()[r["table"]]["adj"] == [4, 0, 0, -6]
                 handle(st, "/api/settings", {"adjust": [1, 1, 1, 1]})
                 assert handle(st, "/api/state", {})["rows"][0]["new"] == "101,391,1084,294"
                 assert handle(st, "/api/state", {})["settings"]["adjust"] == [1, 1, 1, 1]
                 handle(st, "/api/settings", {"adjust": [0, 0, 0, 0]})
                 handle(st, "/api/nudge", {"table": r["table"], "adj": [0, 0, 0, 0]})
-                assert r["table"] not in core.load_table_adjust()
+                assert r["table"] not in core.load_table_settings()
+                # a box placed by hand: used as it is (the global edges do not move it), and cleared again
+                handle(st, "/api/settings", {"adjust": [5, 5, 5, 5]})
+                mr = handle(st, "/api/table", {"table": r["table"], "manual": [10, 20, 300, 80]})["row"]
+                assert mr["new"] == "10,20,300,80" and mr["note"] == "placed by hand" and mr["do"], mr
+                mr = handle(st, "/api/table", {"table": r["table"], "adj": [1, 0, 0, 0]})["row"]
+                assert mr["new"] == "10,19,300,81", mr
+                assert core.load_table_settings()[r["table"]]["manual"] == [10, 20, 300, 80]
+                mr = handle(st, "/api/table", {"table": r["table"], "manual": None, "adj": [0, 0, 0, 0]})["row"]
+                assert mr["new"] == "91,391,1098,298" and not mr["manual"], mr
+                handle(st, "/api/settings", {"adjust": [0, 0, 0, 0]})
+                # Detect again with another method: that table is measured again
+                rd = handle(st, "/api/table", {"table": r["table"], "method": "frame"})
+                assert rd.get("redetected") and rd["row"]["pick"] == "frame", rd
+                handle(st, "/api/table", {"table": r["table"], "method": "auto"})
+                assert r["table"] not in core.load_table_settings()
                 try:
                     handle(st, "/api/nudge", {"table": "nothing", "adj": [1, 1, 1, 1]})
                     raise AssertionError("a nudge for an unscanned table was accepted")

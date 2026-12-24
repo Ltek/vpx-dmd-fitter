@@ -41,7 +41,7 @@ The ZIP holds one folder, `vpxfitter`. Copy it to the vPin (for example to `C:\v
 1. Check **Folders and options** (they are filled in by themselves; each says whether it was found).
 2. **Scan all tables.** Nothing is changed. Each table gets a row with its preview and positions.
 3. Look at **Need a look** first. Tick the tables whose red box is right; the clear ones are ticked already.
-4. Almost right? **Click the picture**: it opens large with − / + for each edge (Top, Right, Bottom, Left), and the red box moves as you change them. The nudge is saved for that table. To move every table's edges, use **Move every DMD's edges out by** under Folders and options.
+4. Not right? **Click the picture**: it opens large. Drag the red box to move it, drag an edge to push or pull that side, or drag outside it to draw a new one; or use the arrow keys (Ctrl + arrows to resize), − / + per edge, and **Center horizontally / vertically**. **Detect again** tries another way to find the box. Everything is saved for that table. To move every table's edges, use **Move every DMD's edges out by** under Folders and options.
 5. **Apply ticked** (or **Apply & launch** for one table) to see it in VPX 10.9. **Undo ticked** puts the old files back.
 6. **Download results (ZIP)** gives you the pictures and the report in one file, to share or upload for a review.
 

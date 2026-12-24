@@ -1,5 +1,16 @@
 # Changelog
 
+## v2026.12.24.9
+
+- **Place the DMD by hand in the large picture** (click a table's picture):
+  - **Drag the red box** to move it; **drag one edge** to push or pull just that side; **drag outside it** to draw a new box. It works for tables where no box was found too.
+  - **Arrow keys** move it 1 px (Shift: 10 px); **Ctrl + arrows** make it wider / narrower, taller / shorter.
+  - **Center horizontally** and **Center vertically** on the video, separately.
+  - **Back to the detected box** undoes all of it for that table.
+  - A box placed by hand is used exactly as placed (the all-tables edge setting does not move it); the per-edge − / + still nudge it. It is saved for the table (`dmd-fitter-adjust.json`) and kept by later scans.
+- **Detect again, one table, another way:** Automatic, the dark box, a frame (dark inside, a logo or digits allowed), or a white frame round a bright inside. The choice is saved for that table.
+- **Better frame finding:** a frame whose line is broken by a figure or a light standing in front of it is found (JP's IT, Rambo); a frame whose sides glow less than its top and bottom is found. On the same 168 media, 116 tables now have a clear box (107 before); the known-good tables did not move.
+
 ## v2026.12.24.8
 
 - **Adjust each edge yourself, and see it at once.**
