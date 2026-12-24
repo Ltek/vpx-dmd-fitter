@@ -80,6 +80,7 @@ def _row_out(r: dict[str, Any]) -> dict[str, Any]:
     return {"table": r["table"], "media": r["media"], "popper": f(r.get("popper")), "popper_from": r.get("popper_from", ""),
             "vpx": f(r.get("vpx_now")), "vpx_from": r.get("vpx_from", ""), "new": f(r.get("new")), "method": (r.get("box") or {}).get("method", ""),
             "sides": (r.get("box") or {}).get("sides", ""), "do": bool(r.get("do")), "note": r.get("note", ""), "preview": r.get("preview", ""),
+            "cached": bool(r.get("cached")), "applied_at": r.get("applied_at", ""),
             "can": bool(r.get("new")), "base": r.get("base") or [], "adj": r.get("adj") or [0, 0, 0, 0],
             "manual": r.get("manual") or [], "pick": r.get("pick", "auto"), "use": r.get("use") or "",
             "popper_r": r.get("popper") or [], "vpx_r": r.get("vpx_now") or [], "box_r": core.box_on_screen(r.get("box"), st_screen()) or []}
@@ -114,7 +115,7 @@ def _apply_settings(st: State, body: dict[str, Any]) -> None:
         a.force = bool(body["force"])
 
 
-def _scan(st: State, only: list[str]) -> None:
+def _scan(st: State, only: list[str], new: bool = False) -> None:
     a = st.a
     try:
         tables = Path(a.tables)
@@ -130,7 +131,7 @@ def _scan(st: State, only: list[str]) -> None:
                 st.job.update(n=n, total=total, table=name)
 
         prev = core.HERE / "dmd-fitter-preview"
-        rows = core.plan(tables, a, ff, prev, progress, dd, org)
+        rows = core.plan(tables, a, ff, prev, progress, dd, org, use_cache=new)
         for r in rows:
             r["rendered"] = list(r["new"]) if r.get("new") else None
         with st.lock:
@@ -195,7 +196,7 @@ def handle(st: State, path: str, body: dict[str, Any]) -> dict[str, Any]:
                 raise ValueError("A scan is already running.")
             st.job.update(running=True, n=0, total=0, table="", error="")
         only = [str(x) for x in (body.get("only") or []) if str(x).strip()]
-        threading.Thread(target=_scan, args=(st, only), daemon=True).start()
+        threading.Thread(target=_scan, args=(st, only, bool(body.get("new"))), daemon=True).start()
         return {"ok": True}
     if path in ("/api/nudge", "/api/table"):
         # one table's own settings: "adj" (each edge), "manual" (a box placed by hand, or null to go back to the
@@ -450,10 +451,11 @@ progress{width:260px}
   <label class="ck"><input type="checkbox" id="s-keep4"> Keep the DMD 4:1, centered in the box (otherwise it fills the box)</label>
   <label class="ck"><input type="checkbox" id="s-force"> Also tick tables that need a look (an open box or a lit frame)</label>
  </div>
- <div class="row"><button class="primary" id="scan">Scan all tables</button>
+ <div class="row"><button class="primary" id="scan-new" title="Measure only the tables that are new, or whose FullDMD video or picture changed, since the last scan. The others keep their last measurement (their positions now are read again).">Scan New</button>
+  <button id="scan" title="Measure every table again">Scan All</button>
   <input type="text" id="only" placeholder="or only tables with this in their name" style="width:300px"><button id="scan-only">Scan these</button>
   <span id="prog"></span></div>
- <div class="small muted">A scan changes nothing: it measures each table's FullDMD media and shows what it would do.</div>
+ <div class="small muted">A scan changes nothing: it measures each table's FullDMD media and shows what it would do. <strong>Scan New</strong> measures only new or changed tables (the first time, all of them); <strong>Scan All</strong> measures every table again. Tables fixed earlier by this app are listed under <em>Applied</em>.</div>
 </div>
 <div class="card" id="res-card" style="display:none"><h2>Tables</h2>
  <div class="legend small"><span><i class="sw" style="border-color:#2878ff"></i>10.8 / Popper (DmdDevice.ini)</span><span><i class="sw" style="border-color:#be3cff"></i>VPX 10.9 now</span>
@@ -652,7 +654,7 @@ function fillSettings(s) {
   mark('ok-tables', s.tables_ok, 'found', 'not found'); mark('ok-dmddevice', s.dmddevice_ok, 'found', 'not found: the 10.8 / Popper positions are not shown');
   mark('ok-origin', s.origin_ok, 'from VPinballX.ini or entered', 'unknown: enter it, for example 4480,0'); mark('ok-ffmpeg', s.ffmpeg_ok, 'found', 'not found: enter the path to ffmpeg.exe');
 }
-const groups = r => !r.can ? 'none' : r.note === 'applied' ? 'applied' : r.note === 'already there' ? 'same' : r.do ? 'clear' : 'look';
+const groups = r => !r.can ? 'none' : (r.note === 'applied' || String(r.note).startsWith('fixed earlier')) ? 'applied' : r.note === 'already there' ? 'same' : r.do ? 'clear' : 'look';
 function drawRows() {
   const rows = S.rows || []; $('res-card').style.display = rows.length ? '' : 'none';
   if (!rows.length) return;
@@ -671,7 +673,7 @@ function drawRows() {
       <div class="small ${r.do ? 'ok' : r.can ? 'warn' : 'muted'}">${esc(r.note)}</div>
       <div class="small usecur" data-t="${esc(r.table)}" style="margin:4px 0">Use current setting:
         <label class="ck small" style="display:inline-flex;gap:4px"><input type="checkbox" class="uc" data-u="vpx" ${r.use === 'vpx' ? 'checked' : ''} ${r.vpx_r && r.vpx_r.length ? '' : 'disabled'}> VPX</label>
-        <label class="ck small" style="display:inline-flex;gap:4px"><input type="checkbox" class="uc" data-u="popper" ${r.use === 'popper' ? 'checked' : ''} ${r.popper_r && r.popper_r.length ? '' : 'disabled'}> Popper</label></div>${r.method ? `<span class="pill">${esc(r.method)}${r.method === 'dark' ? ', ' + r.sides + ' sides' : ''}</span>` : ''}</td>
+        <label class="ck small" style="display:inline-flex;gap:4px"><input type="checkbox" class="uc" data-u="popper" ${r.use === 'popper' ? 'checked' : ''} ${r.popper_r && r.popper_r.length ? '' : 'disabled'}> Popper</label></div>${r.method ? `<span class="pill">${esc(r.method)}${r.method === 'dark' ? ', ' + r.sides + ' sides' : ''}</span>` : ''}${r.cached ? ' <span class="pill" title="The media did not change since it was last measured">unchanged</span>' : ''}</td>
     <td>${r.preview ? `<div class="pv" data-t="${esc(r.table)}"><img loading="lazy" src="/preview/base/${encodeURIComponent(r.preview)}?t=${encodeURIComponent(S.job.done_at || '')}" alt="">${OVS}<div class="red"></div></div>` : ''}
       ${r.can ? `<div class="nudge" data-t="${esc(r.table)}"><span class="ttl">Nudge this table</span>${['Top','Right','Bottom','Left'].map((l, i) => `<span>${l} <input type="number" class="nd" data-i="${i}" value="${(r.adj || [0,0,0,0])[i]}"></span>`).join('')}</div>` : ''}</td>
     <td class="v" style="color:#5b9bff">${esc(r.popper || '-')}<div class="small muted">${esc(r.popper_from)}</div></td>
@@ -697,19 +699,20 @@ async function refresh() {
   S = await api('/api/state');
   $('ver').textContent = 'v' + S.version; fillSettings(S.settings);
   const j = S.job;
-  $('scan').disabled = $('scan-only').disabled = j.running;
+  $('scan').disabled = $('scan-only').disabled = $('scan-new').disabled = j.running;
   $('prog').innerHTML = j.running ? `<progress max="${j.total || 1}" value="${j.n}"></progress> <span class="small">${j.n} of ${j.total || '?'}: ${esc(j.table)}</span>`
     : j.error ? `<span class="err">${esc(j.error)}</span>` : j.done_at ? `<span class="small ok">\u2713 Scanned at ${esc(j.done_at)}</span>` : '';
   drawRows();
   if (j.running && !polling) polling = setInterval(() => guard(refresh), 1000);
   if (!j.running && polling) { clearInterval(polling); polling = null; }
 }
-async function scan(only) {
+async function scan(only, isNew) {
   SEEN = false; TICK = new Set();
-  await api('/api/scan', {settings: settingsFromPage(), only: only ? [only] : []}); banner('');
+  await api('/api/scan', {settings: settingsFromPage(), only: only ? [only] : [], new: !!isNew}); banner('');
   await refresh();
 }
 $('scan').onclick = () => guard(() => scan(''));
+$('scan-new').onclick = () => guard(() => scan('', true));
 $('scan-only').onclick = () => guard(() => { const o = $('only').value.trim(); if (!o) throw new Error('Type part of a table name first.'); return scan(o); });
 $('only').onkeydown = e => { if (e.key === 'Enter') $('scan-only').click(); };
 ['s-tables','s-dmddevice','s-origin','s-ffmpeg','s-screen'].forEach(id => $(id).onchange = () => guard(async () => { const r = await api('/api/settings', settingsFromPage()); fillSettings(r.settings); }));
@@ -758,6 +761,7 @@ def self_test() -> None:
         (t / "Cirqus Voltaire (Bally 1997)" / "C.ini").write_bytes(b"[Plugin.MediaLoop]\r\nScoreView.DMD = 19,394,1244,317\r\n")
         a = argparse.Namespace(tables=str(t), dmddevice="", dmd_origin="4480,0", ffmpeg="", vpx_root="", screen=(1280, 720), aspect=None, grow=0,
                                force=False, min_sides=3, only=[], port=0, no_browser=True)
+        a.cache_path = Path(td) / "cache.json"
         st = State(a)
         s0 = handle(st, "/api/state", {})
         assert s0["version"] == VERSION and s0["settings"]["tables_ok"] and s0["settings"]["origin_ok"] and s0["rows"] == []

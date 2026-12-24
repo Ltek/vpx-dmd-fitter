@@ -14,6 +14,7 @@ from __future__ import annotations
 import subprocess
 from typing import Any, Callable
 
+ALGO_VERSION = "2026.12.24.14"  # change it whenever the measuring changes: "Scan New" then measures every table again
 SAMPLE_W, SAMPLE_H = 320, 180  # the picture is looked at this small (a 4x step to 1280x720)
 DARK = 28  # 0..255: at or below this a pixel counts as dark
 MIN_ASPECT = 2.2  # a DMD box is wide: 128x32 is 4:1, 192x64 is 3:1

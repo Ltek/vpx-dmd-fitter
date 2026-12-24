@@ -1,5 +1,11 @@
 # Changelog
 
+## v2026.12.24.14
+
+- **Scan New and Scan All.** The app now remembers what each table's FullDMD media measured (`dmd-fitter-cache.json` next to the app, with the media's name, size and time). **Scan New** measures only tables that are new or whose video or picture changed; the others keep their measurement (no ffmpeg), while their current VPX and 10.8 / Popper positions are read again. **Scan All** measures every table again. A new version of the measuring makes Scan New measure everything once. Command line: `--new`.
+- **Tables fixed earlier are known:** a table whose position is still the one this app last wrote (its `vpxwiz-backup` log) says "fixed earlier (applied by this app, <date>)", is not ticked, and is listed under **Applied**.
+- Tables whose measurement was kept show **unchanged**.
+
 ## v2026.12.24.13
 
 - **Use current setting: VPX / Popper**, for each table (in the list and in the large picture): for a video without a frame, where the position you have now is right. VPX keeps its position as it is; Popper uses the 10.8 / Popper one. Drawing or dragging the box clears it.

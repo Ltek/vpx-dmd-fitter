@@ -468,6 +468,60 @@ def write_report(rows: list[dict[str, Any]], path: Path, a: argparse.Namespace) 
     return path
 
 
+CACHE_FILE = "dmd-fitter-cache.json"  # next to the app: what each table's media measured, so "Scan New" skips it
+
+
+def media_signature(media: Path) -> list[Any]:
+    """Name, size and modified time: a replaced or edited video gets another one."""
+
+    try:
+        st = media.stat()
+    except OSError:
+        return [media.name, -1, -1]
+    return [media.name, st.st_size, st.st_mtime_ns]
+
+
+def measure_key(a: argparse.Namespace, method: str) -> str:
+    """What the measurement depends on besides the media: the measuring code's version and the detection method."""
+
+    return f"{fm.ALGO_VERSION}|{method}"
+
+
+def load_cache(path: Path | None = None) -> dict[str, Any]:
+    p = path or HERE / CACHE_FILE
+    try:
+        d = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return d if isinstance(d, dict) else {}
+
+
+def save_cache(cache: dict[str, Any], path: Path | None = None) -> None:
+    p = path or HERE / CACHE_FILE
+    try:
+        p.write_text(json.dumps(cache, indent=0, sort_keys=True), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def last_applied(folder: Path) -> dict[str, Any] | None:
+    """The last position this app wrote for the table (from its vpxwiz-backup log), or None."""
+
+    try:
+        log = json.loads((folder / BACKUP_DIR / LOG).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    for e in reversed(log if isinstance(log, list) else []):
+        if isinstance(e, dict) and isinstance(e.get("after"), list) and len(e["after"]) == 4:
+            return e
+    return None
+
+
+def fmt_stamp(stamp: str) -> str:
+    m = re.fullmatch(r"(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})\d{2}", stamp or "")
+    return f"{m.group(1)}-{m.group(2)}-{m.group(3)} {m.group(4)}:{m.group(5)}" if m else stamp
+
+
 def settle(row: dict[str, Any], a: argparse.Namespace) -> None:
     """A table's own choice wins over the detection: "Use current setting" (VPX's or 10.8 / Popper's), or a box
     placed by hand."""
@@ -488,8 +542,16 @@ def settle(row: dict[str, Any], a: argparse.Namespace) -> None:
 # --------------------------------------------------------------------------- plan
 
 def plan(tables: Path, a: argparse.Namespace, ffmpeg: str, prev_dir: Path | None, progress: Any = None,
-         dd: dict[str, dict[str, int]] | None = None, origin: tuple[int, int] | None = None, names: list[str] | None = None) -> list[dict[str, Any]]:
+         dd: dict[str, dict[str, int]] | None = None, origin: tuple[int, int] | None = None, names: list[str] | None = None,
+         use_cache: bool = False) -> list[dict[str, Any]]:
+    """Measure the tables.  ``use_cache`` ("Scan New"): a table whose media and way of measuring did not change since
+    it was last measured keeps that measurement (no ffmpeg); every other value (VPX now, 10.8, the new position) is
+    read again.  Every measurement is remembered in ``dmd-fitter-cache.json`` next to the app."""
+
     rows: list[dict[str, Any]] = []
+    cache_path = getattr(a, "cache_path", None)
+    cache = load_cache(cache_path)
+    cache_dirty_ok = True
     tset = getattr(a, "table_settings", None)
     if tset is None:
         tset = load_table_settings()
@@ -514,11 +576,22 @@ def plan(tables: Path, a: argparse.Namespace, ffmpeg: str, prev_dir: Path | None
         if media is None:
             row["note"] = "no (ScoreView) media: left alone"
         else:
-            gray = fm.grab_gray(ffmpeg, str(media)) if ffmpeg else None
-            if gray is None:
+            sig = media_signature(media)
+            key = measure_key(a, ts["method"])
+            hit = cache.get(folder.name) if use_cache else None
+            pv = (prev_dir / BASE_DIR / preview_name(folder.name)) if prev_dir is not None else None
+            if hit and hit.get("sig") == sig and hit.get("key") == key and (pv is None or pv.is_file()):
+                measured, box, gray = True, hit.get("box"), None  # the media and the way it is measured did not change
+                row["cached"] = True
+            else:
+                gray = fm.grab_gray(ffmpeg, str(media)) if ffmpeg else None
+                measured = gray is not None
+                box = fm.measure(gray, method=ts["method"]) if measured else None
+                if measured:
+                    cache[folder.name] = {"sig": sig, "key": key, "box": box, "at": datetime.now().strftime("%Y-%m-%d %H:%M")}
+            if not measured:
                 row["note"] = "ffmpeg could not read the media: left alone" if ffmpeg else "ffmpeg not found: left alone"
             else:
-                box = fm.measure(gray, method=ts["method"])
                 row["box"] = box
                 if box is None:
                     row["note"] = "no clear box in the media: place the DMD by hand"
@@ -544,10 +617,21 @@ def plan(tables: Path, a: argparse.Namespace, ffmpeg: str, prev_dir: Path | None
                 if prev_dir is not None:
                     prev_dir.mkdir(parents=True, exist_ok=True)
                     row["preview"] = preview_name(folder.name)
-                    preview(prev_dir / row["preview"], gray, box, row["new"], a.screen,
-                            row["popper"], row["vpx_now"], fm.grab_rgb(ffmpeg, str(media)))
+                    if gray is not None:
+                        preview(prev_dir / row["preview"], gray, box, row["new"], a.screen,
+                                row["popper"], row["vpx_now"], fm.grab_rgb(ffmpeg, str(media)))
+                    else:
+                        render_full(prev_dir, row["preview"], row["new"], a.screen, row["popper"], row["vpx_now"], box)
         settle(row, a)
+        last = last_applied(folder)
+        row["applied_at"] = ""
+        if last and row.get("vpx_now") and list(last["after"]) == list(row["vpx_now"]):
+            row["applied_at"] = last.get("at", "")  # fixed by this app earlier, and still so
+            if row.get("new") == list(row["vpx_now"]):
+                row["do"], row["note"] = False, "fixed earlier (applied by this app" + (f", {fmt_stamp(row['applied_at'])})" if row["applied_at"] else ")")
         rows.append(row)
+    if cache_dirty_ok:
+        save_cache(cache, cache_path)
     return rows
 
 
@@ -743,6 +827,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--dmddevice", default="", help="10.8's DmdDevice.ini, for the Popper (10.8) position (default: found next to the VPX install)")
     ap.add_argument("--dmd-origin", default="", help="the DMD screen's top-left on the desktop, X,Y (default: from VPinballX.ini's ScoreViewDisplay)")
     ap.add_argument("--ffmpeg", default="", help="path to ffmpeg (default: it is searched for: tools folder, PATH, the vPin's folders)")
+    ap.add_argument("--new", action="store_true", help="measure only the tables that are new or whose media changed since the last scan")
     ap.add_argument("--launch", action="store_true", help="start the one table named by --only in VPX 10.9 (after --apply, to look at the result)")
     ap.add_argument("--list", action="store_true", help="list the table folders (those matching --only)")
     ap.add_argument("--vpx-root", default="", help="the VPX 10.9 folder (default: the folder above --tables)")
@@ -806,7 +891,7 @@ def main(argv: list[str] | None = None) -> int:
     def progress(n: int, total: int, name: str) -> None:
         print(f"[{n}/{total}] {name[:70]}", flush=True)
 
-    rows = plan(tables, a, ffmpeg, prev, progress, dd, origin)
+    rows = plan(tables, a, ffmpeg, prev, progress, dd, origin, use_cache=a.new)
     print(flush=True)
     todo = [r for r in rows if r["do"]]
     def fmt(rr: list[int] | None) -> str:
@@ -968,7 +1053,8 @@ def self_test() -> None:
             (f2 / "medias" / "(ScoreView) Plain.png").write_bytes(b"x")
             f3 = t / "NoMedia"
             f3.mkdir()
-            a = argparse.Namespace(only=[], screen=(1280, 720), aspect=None, fill=False, grow=0, min_sides=3, force=False)
+            a = argparse.Namespace(only=[], screen=(1280, 720), aspect=None, fill=False, grow=0, min_sides=3, force=False, cache_path=t / "cache.json",
+                                   table_settings={})
             rows = {r["table"]: r for r in plan(t, a, "ffmpeg", t / "prev")}
             r1 = rows["Framed"]
             assert r1["do"] and r1["box"]["sides"] == 4 and r1["new"] == [96, 396, 1088, 288], r1
@@ -982,7 +1068,19 @@ def self_test() -> None:
             assert b"ScoreView.DMD = %d,%d,%d,%d" % tuple(r1["new"]) in (f1 / "Framed.ini").read_bytes()
             assert f"{r1['new'][0]}".encode() in (f1 / "pupvideos" / "rom" / "displays.pup").read_bytes()
             rows2 = {r["table"]: r for r in plan(t, a, "ffmpeg", None)}
-            assert not rows2["Framed"]["do"] and rows2["Framed"]["note"] == "already there", rows2["Framed"]
+            assert not rows2["Framed"]["do"] and rows2["Framed"]["note"].startswith("fixed earlier"), rows2["Framed"]
+            # "Scan New": an unchanged media is not measured again; a changed one, or another way of measuring, is
+            calls = []
+            fm.grab_gray = lambda ffmpeg, media, **k: (calls.append(media), pic if "Framed" in media else bytes([200]) * (W * H))[1]  # type: ignore[assignment]
+            rows3 = {r["table"]: r for r in plan(t, a, "ffmpeg", t / "prev", use_cache=True)}
+            assert not calls and rows3["Framed"].get("cached") and rows3["Framed"]["new"] == r1["new"], (calls, rows3["Framed"])
+            mfile = f1 / "medias" / "(ScoreView) Framed.mp4"
+            mfile.write_bytes(b"xy")  # replaced
+            plan(t, a, "ffmpeg", t / "prev", use_cache=True)
+            assert [c for c in calls if "Framed" in c], calls
+            calls.clear()
+            plan(t, a, "ffmpeg", t / "prev", use_cache=False)  # "Scan All" measures everything
+            assert len(calls) == 2, calls
             assert len(undo(t, [])) == 2 and b"19,314,985,265" in (f1 / "Framed.ini").read_bytes() and (f1 / "pupvideos" / "rom" / "displays.pup").read_bytes() == pup
     finally:
         fm.grab_gray = real_grab  # type: ignore[assignment]
