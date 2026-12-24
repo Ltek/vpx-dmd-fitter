@@ -1,5 +1,16 @@
 # Changelog
 
+## v2026.12.24.13
+
+- **Use current setting: VPX / Popper**, for each table (in the list and in the large picture): for a video without a frame, where the position you have now is right. VPX keeps its position as it is; Popper uses the 10.8 / Popper one. Drawing or dragging the box clears it.
+- **Pictures in color** (a frame of the video), and a **Brighten** slider (1x to 10x, remembered) for dark videos where the box is hard to see. The box is still measured on the grey version.
+- **Better detection:**
+  - A thin white frame round a grey inside, with a dark strip above it (Defender).
+  - A dim, rounded frame on a black picture, the black above it as dark as inside (Spiderman, Thundercats, The A-Team).
+  - A frame that also takes in a lit part of the picture next to the dark box now gives way to the dark box (Daredevil).
+  - On the same 168 media: 124 tables with a clear box (120 before); the known-good tables did not move.
+- **Fixed: scanning a bright, busy picture could take minutes** (every row looked like a frame line at the lower brightness levels); each picture is now measured in about a second at most, and a test makes sure it stays so.
+
 ## v2026.12.24.12
 
 - **Fixed: Update & restart hung on "Installing ... and starting again".** The restart now works the way the VPX Migration Wizard's does: a helper in its own (minimised) window waits for the app and for the window running `run_fitter.bat` to close, copies the new files in (the replaced ones go to `_previous\last`; if the copy fails, they are put back), and starts the app again on the same port; the page reloads by itself. Every step is written to `vpxfitter-update.log` in the app's folder. If the app is not back within 90 seconds, the page says so.

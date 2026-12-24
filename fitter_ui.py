@@ -81,7 +81,7 @@ def _row_out(r: dict[str, Any]) -> dict[str, Any]:
             "vpx": f(r.get("vpx_now")), "vpx_from": r.get("vpx_from", ""), "new": f(r.get("new")), "method": (r.get("box") or {}).get("method", ""),
             "sides": (r.get("box") or {}).get("sides", ""), "do": bool(r.get("do")), "note": r.get("note", ""), "preview": r.get("preview", ""),
             "can": bool(r.get("new")), "base": r.get("base") or [], "adj": r.get("adj") or [0, 0, 0, 0],
-            "manual": r.get("manual") or [], "pick": r.get("pick", "auto"),
+            "manual": r.get("manual") or [], "pick": r.get("pick", "auto"), "use": r.get("use") or "",
             "popper_r": r.get("popper") or [], "vpx_r": r.get("vpx_now") or [], "box_r": core.box_on_screen(r.get("box"), st_screen()) or []}
 
 
@@ -212,6 +212,12 @@ def handle(st: State, path: str, body: dict[str, Any]) -> dict[str, Any]:
         if "manual" in body:
             m = body["manual"]
             ent["manual"] = [max(0, int(x)) for x in m][:4] if isinstance(m, list) and len(m) == 4 and int(m[2]) > 0 and int(m[3]) > 0 else None
+            if ent["manual"]:
+                ent["use"] = ""  # a box placed by hand replaces "Use current setting"
+        if "use" in body:
+            ent["use"] = body["use"] if body["use"] in ("vpx", "popper") else ""
+            if ent["use"]:
+                ent["manual"], ent["adj"] = None, [0, 0, 0, 0]
         redetect = "method" in body and body["method"] in core.fm.METHODS and body["method"] != ent["method"]
         if "method" in body and body["method"] in core.fm.METHODS:
             ent["method"] = body["method"]
@@ -234,10 +240,11 @@ def handle(st: State, path: str, body: dict[str, Any]) -> dict[str, Any]:
                 st.rows = [nr if r["table"] == name else r for r in st.rows]
             return {"row": _row_out(nr), "redetected": True}
         with st.lock:
-            row["adj"], row["manual"], row["pick"] = ent["adj"], ent["manual"], ent["method"]
+            row["adj"], row["manual"], row["pick"], row["use"] = ent["adj"], ent["manual"], ent["method"], ent["use"]
+            if not ent["use"] and not ent["manual"] and row.get("note", "").startswith(("keeps VPX", "uses the 10.8", "placed by hand")):
+                row["note"] = "back to the detected box"
             row["new"] = core.new_rect(row, a)
-            if ent["manual"]:
-                row["do"], row["note"] = True, "placed by hand"
+            core.settle(row, a)
             return {"row": _row_out(row)}
     if path in ("/api/apply", "/api/undo", "/api/launch"):
         names = [str(x) for x in (body.get("tables") or [])]
@@ -464,7 +471,8 @@ progress{width:260px}
   <label><input type="checkbox" data-k="box"> the box found <i class="sw" style="border-color:#00c800"></i></label>
   <label><input type="checkbox" data-k="popper"> 10.8 / Popper <i class="sw" style="border-color:#2878ff"></i></label>
   <label><input type="checkbox" data-k="vpx"> VPX now <i class="sw" style="border-color:#be3cff"></i></label>
-  <label><input type="checkbox" data-k="red" checked> the new DMD <i class="sw" style="border-color:#e60000"></i></label></div>
+  <label><input type="checkbox" data-k="red" checked> the new DMD <i class="sw" style="border-color:#e60000"></i></label>
+  <label style="margin-left:auto">Brighten <input type="range" id="m-bright" min="1" max="10" step="0.5" value="1" style="width:140px"> <span id="m-bright-v">1x</span></label></div>
  <div class="pv big" id="m-pv"><img id="m-img" alt="">__OVS__<div class="red"></div></div>
  <div class="small" id="m-note" style="margin-top:6px"></div>
  <div class="ctl" id="m-ctl"></div>
@@ -478,6 +486,10 @@ progress{width:260px}
   <button id="m-redetect">Detect again</button></div>
  <div class="small muted">Drag the red box to move it, drag one of its edges to push or pull that side, or drag outside it to draw a new one.
   Keys: <kbd>&larr;</kbd><kbd>&uarr;</kbd><kbd>&rarr;</kbd><kbd>&darr;</kbd> move 1 px (<kbd>Shift</kbd> 10 px); <kbd>Ctrl</kbd>+arrows make it wider / narrower, taller / shorter; <kbd>Esc</kbd> closes.</div>
+ <div class="row small" id="m-use">Use current setting:
+  <label class="ck small" style="display:inline-flex;gap:4px"><input type="checkbox" id="m-use-vpx"> VPX</label>
+  <label class="ck small" style="display:inline-flex;gap:4px"><input type="checkbox" id="m-use-popper"> Popper</label>
+  <span class="muted">for a video without a frame, where the position you have now is right</span></div>
  <div class="row"><button id="m-reset">Back to the detected box</button><span style="flex:1"></span><button id="m-apply">Apply</button><button class="primary" id="m-al">Apply &amp; launch</button></div>
 </div></div>
 <script>
@@ -487,6 +499,10 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt
 let S = null, F = 'look', TICK = new Set(), SEEN = false, GLOBAL = [0,0,0,0], GT = null, NT = {}, BYNAME = {};
 const SCREEN = () => (S && S.settings && S.settings.screen || '1280x720').split('x').map(Number);
 function rectOf(row) {
+  const keep = row.use === 'vpx' ? row.vpx_r : row.use === 'popper' ? row.popper_r : null;
+  if (keep && keep.length === 4) { const [W, H] = SCREEN(), a = row.adj || [0,0,0,0];
+    const x0 = Math.max(0, keep[0] - a[3]), y0 = Math.max(0, keep[1] - a[0]), x1 = Math.min(W, keep[0] + keep[2] + a[1]), y1 = Math.min(H, keep[1] + keep[3] + a[2]);
+    return [x0, y0, Math.max(1, x1 - x0), Math.max(1, y1 - y0)]; }
   const man = row.manual && row.manual.length === 4, b = man ? row.manual : row.base;
   if (!b || b.length !== 4) return null;
   const [W, H] = SCREEN(), a = row.adj || [0,0,0,0], g = man ? [0,0,0,0] : GLOBAL, s = [0,1,2,3].map(i => (g[i] || 0) + (a[i] || 0));
@@ -514,17 +530,25 @@ function liveAll() { (S && S.rows || []).forEach(live); }
 let MT = null;
 function sendNudge(row) {
   clearTimeout(NT[row.table]); NT[row.table] = setTimeout(() => guard(async () => {
-    const r = await api('/api/table', {table:row.table, adj:row.adj, manual:(row.manual && row.manual.length === 4) ? row.manual : null});
+    const body = {table:row.table, adj:row.adj}; if (!row.use) body.manual = (row.manual && row.manual.length === 4) ? row.manual : null;
+    const r = await api('/api/table', body);
     Object.assign(row, r.row); live(row); syncInputs(row); if (MT === row.table) modalInfo(row); }), 350);
+}
+async function setUse(t, use) {
+  const row = BYNAME[t]; if (!row) return;
+  await guard(async () => { const r = await api('/api/table', {table:t, use}); Object.assign(row, r.row);
+    if (use) TICK.delete(t); drawRows(); if (MT === t) openModal(t); });
 }
 function placeManual(row, r) {  // the box as shown becomes the box placed by hand; the nudges are folded into it
   const [W, H] = SCREEN();
   const x = Math.max(0, Math.min(W - 1, Math.round(r[0]))), y = Math.max(0, Math.min(H - 1, Math.round(r[1])));
   row.manual = [x, y, Math.max(8, Math.min(W - x, Math.round(r[2]))), Math.max(4, Math.min(H - y, Math.round(r[3])))];
-  row.adj = [0,0,0,0]; live(row); syncInputs(row); sendNudge(row);
+  row.adj = [0,0,0,0]; row.use = ''; live(row); syncInputs(row); sendNudge(row);
 }
 function modalInfo(row) {
   $('m-note').textContent = row.note || ''; $('m-method').value = row.pick || 'auto';
+  $('m-use-vpx').checked = row.use === 'vpx'; $('m-use-popper').checked = row.use === 'popper';
+  $('m-use-vpx').disabled = !(row.vpx_r && row.vpx_r.length); $('m-use-popper').disabled = !(row.popper_r && row.popper_r.length);
 }
 function syncInputs(row) {
   document.querySelectorAll('.nudge').forEach(box => { if (box.dataset.t === row.table) box.querySelectorAll('.nd').forEach(x => { if (document.activeElement !== x) x.value = row.adj[+x.dataset.i]; }); });
@@ -544,7 +568,7 @@ function openModal(t) {
   $('m-ctl').querySelectorAll('input').forEach(x => x.oninput = () => set(+x.dataset.i, parseInt(x.value || '0', 10)));
   ['m-reset','m-al','m-apply','m-ch','m-cv'].forEach(id => $(id).disabled = !can);
   modalInfo(row);
-  $('modal').style.display = 'flex'; live(row);
+  $('modal').style.display = 'flex'; live(row); applyBright();
 }
 // drag in the large picture: inside the red box moves it, near an edge moves that edge, outside draws a new box
 (() => {
@@ -592,11 +616,20 @@ $('m-redetect').onclick = () => guard(async () => {
 document.querySelectorAll('#m-shows input').forEach(c => { c.checked = !!SHOW[c.dataset.k]; c.onchange = () => {
   SHOW[c.dataset.k] = c.checked; try { localStorage.setItem('fitter-show', JSON.stringify(SHOW)); } catch (e) {}
   const row = BYNAME[MT]; if (row) live(row); }; });
+let BRIGHT = (() => { try { return parseFloat(localStorage.getItem('fitter-bright') || '1') || 1; } catch (e) { return 1; } })();
+function applyBright() {
+  document.querySelectorAll('.pv img').forEach(i => { i.style.filter = BRIGHT > 1 ? `brightness(${BRIGHT})` : ''; });
+  $('m-bright').value = BRIGHT; $('m-bright-v').textContent = BRIGHT + 'x';
+}
+$('m-bright').oninput = () => { BRIGHT = parseFloat($('m-bright').value) || 1; try { localStorage.setItem('fitter-bright', String(BRIGHT)); } catch (e) {} applyBright(); };
 function closeModal() { $('modal').style.display = 'none'; MT = null; }
 $('m-close').onclick = closeModal;
 $('modal').onclick = e => { if (e.target === $('modal')) closeModal(); };
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && MT) closeModal(); });
-$('m-reset').onclick = () => { const row = BYNAME[MT]; if (!row) return; row.adj = [0,0,0,0]; row.manual = []; live(row); syncInputs(row); sendNudge(row); };
+$('m-use-vpx').onchange = () => setUse(MT, $('m-use-vpx').checked ? 'vpx' : '');
+$('m-use-popper').onchange = () => setUse(MT, $('m-use-popper').checked ? 'popper' : '');
+$('m-reset').onclick = () => guard(async () => { const t = MT, row = BYNAME[t]; if (!row) return;
+  const r = await api('/api/table', {table:t, adj:[0,0,0,0], manual:null, use:''}); Object.assign(row, r.row); drawRows(); openModal(t); });
 $('m-apply').onclick = () => guard(async () => { const r = await api('/api/apply', {tables:[MT]}); banner(r.message, 'ok'); const t = MT; await refresh(); openModal(t); });
 $('m-al').onclick = () => guard(async () => { const r = await api('/api/launch', {tables:[MT], apply_first:true}); banner('Applied, then: ' + r.message, 'ok'); const t = MT; await refresh(); openModal(t); });
 async function api(path, body) {
@@ -635,7 +668,10 @@ function drawRows() {
   $('rows').innerHTML = shown.map(r => `<tr>
     <td><input type="checkbox" class="tk" data-t="${esc(r.table)}" ${TICK.has(r.table) ? 'checked' : ''} ${r.can ? '' : 'disabled'}></td>
     <td><strong>${esc(r.table)}</strong><div class="small muted">${esc(r.media || 'no (ScoreView) media')}</div>
-      <div class="small ${r.do ? 'ok' : r.can ? 'warn' : 'muted'}">${esc(r.note)}</div>${r.method ? `<span class="pill">${esc(r.method)}${r.method === 'dark' ? ', ' + r.sides + ' sides' : ''}</span>` : ''}</td>
+      <div class="small ${r.do ? 'ok' : r.can ? 'warn' : 'muted'}">${esc(r.note)}</div>
+      <div class="small usecur" data-t="${esc(r.table)}" style="margin:4px 0">Use current setting:
+        <label class="ck small" style="display:inline-flex;gap:4px"><input type="checkbox" class="uc" data-u="vpx" ${r.use === 'vpx' ? 'checked' : ''} ${r.vpx_r && r.vpx_r.length ? '' : 'disabled'}> VPX</label>
+        <label class="ck small" style="display:inline-flex;gap:4px"><input type="checkbox" class="uc" data-u="popper" ${r.use === 'popper' ? 'checked' : ''} ${r.popper_r && r.popper_r.length ? '' : 'disabled'}> Popper</label></div>${r.method ? `<span class="pill">${esc(r.method)}${r.method === 'dark' ? ', ' + r.sides + ' sides' : ''}</span>` : ''}</td>
     <td>${r.preview ? `<div class="pv" data-t="${esc(r.table)}"><img loading="lazy" src="/preview/base/${encodeURIComponent(r.preview)}?t=${encodeURIComponent(S.job.done_at || '')}" alt="">${OVS}<div class="red"></div></div>` : ''}
       ${r.can ? `<div class="nudge" data-t="${esc(r.table)}"><span class="ttl">Nudge this table</span>${['Top','Right','Bottom','Left'].map((l, i) => `<span>${l} <input type="number" class="nd" data-i="${i}" value="${(r.adj || [0,0,0,0])[i]}"></span>`).join('')}</div>` : ''}</td>
     <td class="v" style="color:#5b9bff">${esc(r.popper || '-')}<div class="small muted">${esc(r.popper_from)}</div></td>
@@ -649,7 +685,8 @@ function drawRows() {
     row.adj = [...box.querySelectorAll('.nd')].map(x => parseInt(x.value || '0', 10)); live(row); syncInputs(row); sendNudge(row);
   }));
   $('rows').querySelectorAll('.pv').forEach(pv => pv.onclick = () => openModal(pv.dataset.t));
-  liveAll();
+  $('rows').querySelectorAll('.usecur .uc').forEach(c => c.onchange = () => setUse(c.closest('.usecur').dataset.t, c.checked ? c.dataset.u : ''));
+  liveAll(); applyBright();
   $('rows').querySelectorAll('.tk').forEach(c => c.onchange = () => { c.checked ? TICK.add(c.dataset.t) : TICK.delete(c.dataset.t); count(); });
   $('rows').querySelectorAll('.ln').forEach(b => b.onclick = () => guard(async () => { const r = await api('/api/launch', {tables:[b.dataset.t]}); banner(r.message, 'ok'); }));
   count();
@@ -779,6 +816,13 @@ def self_test() -> None:
                 mr = handle(st, "/api/table", {"table": r["table"], "manual": None, "adj": [0, 0, 0, 0]})["row"]
                 assert mr["new"] == "91,391,1098,298" and not mr["manual"], mr
                 handle(st, "/api/settings", {"adjust": [0, 0, 0, 0]})
+                # "Use current setting": VPX's position as it is, nothing to write; a drawn box clears it
+                ur = handle(st, "/api/table", {"table": r["table"], "use": "vpx"})["row"]
+                assert ur["use"] == "vpx" and ur["new"] == ur["vpx"] and ur["vpx"] and not ur["do"] and "VPX" in ur["note"], ur
+                ur = handle(st, "/api/table", {"table": r["table"], "manual": [10, 20, 300, 80]})["row"]
+                assert ur["use"] == "" and ur["new"] == "10,20,300,80", ur
+                ur = handle(st, "/api/table", {"table": r["table"], "use": "", "manual": None})["row"]
+                assert ur["new"] == "96,396,1088,288" and ur["note"] == "back to the detected box", ur
                 # Detect again with another method: that table is measured again
                 rd = handle(st, "/api/table", {"table": r["table"], "method": "frame"})
                 assert rd.get("redetected") and rd["row"]["pick"] == "frame", rd

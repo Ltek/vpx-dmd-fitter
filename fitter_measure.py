@@ -54,6 +54,25 @@ def grab_gray(
     return bytes(best) if best is not None else None
 
 
+def grab_rgb(ffmpeg: str, media: str, w: int = SAMPLE_W * 2, h: int = SAMPLE_H * 2, t: float = 2.0,
+             run: Callable[..., Any] | None = None) -> bytes | None:
+    """One color frame of ``media`` (``w * h * 3`` bytes, RGB), for the pictures the page shows; None when it cannot."""
+
+    runner = run or subprocess.run
+    still = media.casefold().endswith(STILLS)
+    for tt in ((0.0,) if still else (t, 0.5)):
+        seek = [] if still else ["-ss", str(tt)]
+        cmd = [ffmpeg, "-nostdin", "-v", "error", *seek, "-i", media, "-frames:v", "1",
+               "-vf", f"scale={w}:{h}:flags=area", "-pix_fmt", "rgb24", "-f", "rawvideo", "-"]
+        try:
+            res = runner(cmd, capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        data = getattr(res, "stdout", b"") or b""
+        if len(data) == w * h * 3:
+            return data
+    return None
+
 def _largest_rects(dark: list[list[bool]], w: int, h: int) -> list[tuple[int, int, int, int]]:
     """Every maximal dark rectangle ``(x, y, width, height)`` found by the histogram stack, row by row."""
 
@@ -125,6 +144,8 @@ def dark_box(gray: bytes, w: int = SAMPLE_W, h: int = SAMPLE_H, dark: int = DARK
 
 LIT = 90  # 0..255: a frame line is at least this bright
 DIM_LIT = 45  # a dim frame line on a dark picture
+MAX_LINES = 60  # more candidate frame lines than this: a busy picture, not a frame
+GREY_PASSES = ((70, 60), (110, 90))  # (frame at least, inside at most): a frame round a grey inside
 
 
 def _runs(vals: list[bool]) -> list[tuple[int, int]]:
@@ -158,6 +179,21 @@ def frame_box(gray: bytes, w: int = SAMPLE_W, h: int = SAMPLE_H, lit: int = LIT,
         for x0, x1, lit_n in merged:
             if x1 - x0 >= min_width_frac * w and lit_n >= 0.7 * (x1 - x0):
                 hlines.append((y, x0, x1))
+    # a thick line (or a bright area) is many rows: keep only the first and last row of each band of neighbouring rows,
+    # so the pairs to try stay few (a bright picture made this search very slow)
+    banded: list[tuple[int, int, int]] = []
+    i = 0
+    while i < len(hlines):
+        j = i
+        while j + 1 < len(hlines) and hlines[j + 1][0] == hlines[j][0] + 1 and abs(hlines[j + 1][1] - hlines[j][1]) <= 6 and abs(hlines[j + 1][2] - hlines[j][2]) <= 6:
+            j += 1
+        banded.append(hlines[i])
+        if j != i:
+            banded.append(hlines[j])
+        i = j + 1
+    hlines = banded
+    if len(hlines) > MAX_LINES:
+        return None  # a busy picture with lines everywhere: no frame to find
     best: tuple[int, int, int, int] | None = None
     best_area = 0
     for i, (ty, tx0, tx1) in enumerate(hlines):
@@ -173,8 +209,13 @@ def frame_box(gray: bytes, w: int = SAMPLE_W, h: int = SAMPLE_H, lit: int = LIT,
                     if sum(1 for y in range(ty, by + 1) if SL[y][x]) >= 0.7 * (by - ty + 1):
                         return x
                 return None
+            # rounded corners: the sides can stand a few pixels outside where the top and bottom lines end
             lx = side(range(x0, min(x0 + 12, x1)))
+            if lx is None:
+                lx = side(range(x0 - 1, max(-1, x0 - 9), -1))
             rx = side(range(x1 - 1, max(x1 - 13, x0), -1))
+            if rx is None:
+                rx = side(range(x1, min(w, x1 + 8)))
             if lx is None or rx is None:
                 continue
             # the inside: step in past the frame's own lit pixels
@@ -206,6 +247,33 @@ def frame_box(gray: bytes, w: int = SAMPLE_W, h: int = SAMPLE_H, lit: int = LIT,
 METHODS = ("auto", "dark", "frame", "frame-lit")
 
 
+def _dark_share_outside(gray: bytes, w: int, outer: dict[str, Any], inner: dict[str, Any], dark: int) -> float:
+    """How much of ``outer`` that is not ``inner`` is dark (1.0 when nothing is left)."""
+
+    n = d = 0
+    for y in range(outer["y"], outer["y"] + outer["h"]):
+        for x in range(outer["x"], outer["x"] + outer["w"]):
+            if inner["x"] <= x < inner["x"] + inner["w"] and inner["y"] <= y < inner["y"] + inner["h"]:
+                continue
+            n += 1
+            d += gray[y * w + x] <= dark
+    return d / n if n else 1.0
+
+
+def _frame_or_dark(gray: bytes, w: int, fb: dict[str, Any], db: dict[str, Any] | None, dark: int) -> dict[str, Any]:
+    """The frame's inside, unless the dark box lies within it and the rest of the frame's inside is mostly lit: then the
+    frame also takes in part of the picture next to the box (Daredevil), and the dark box is the DMD's place."""
+
+    if db is not None and _inside(db, fb) and db["w"] * db["h"] < 0.9 * fb["w"] * fb["h"] and _dark_share_outside(gray, w, fb, db, dark) < 0.5:
+        return db
+    return fb
+
+
+def _inside(a: dict[str, Any], b: dict[str, Any], tol: int = 3) -> bool:
+    return (a["x"] >= b["x"] - tol and a["y"] >= b["y"] - tol and a["x"] + a["w"] <= b["x"] + b["w"] + tol
+            and a["y"] + a["h"] <= b["y"] + b["h"] + tol)
+
+
 def measure(gray: bytes, w: int = SAMPLE_W, h: int = SAMPLE_H, method: str = "auto", dark: int = DARK) -> dict[str, Any] | None:
     """The DMD's box.  ``auto``: a clean dark box, else a lit frame, else a white frame round a bright inside.
     ``dark`` / ``frame`` / ``frame-lit``: only that way (the page's "Detect again")."""
@@ -218,6 +286,11 @@ def measure(gray: bytes, w: int = SAMPLE_W, h: int = SAMPLE_H, method: str = "au
     if method == "frame":
         return frame_box(gray, w, h, dark=dark) or frame_box(gray, w, h, lit=DIM_LIT, dark=dark)
     if method == "frame-lit":
+        for glit, gdark in GREY_PASSES:
+            fb = frame_box(gray, w, h, lit=glit, dark=gdark)
+            if fb is not None:
+                fb["method"] = "frame-lit"
+                return fb
         fb = frame_box(gray, w, h, lit=200, dark=dark, min_dark=0.0)
         if fb is not None:
             fb["method"] = "frame-lit"
@@ -232,12 +305,17 @@ def measure(gray: bytes, w: int = SAMPLE_W, h: int = SAMPLE_H, method: str = "au
     if fb is not None:
         if closed and db["w"] * db["h"] > fb["w"] * fb["h"] * 1.05:
             return db  # a closed dark box clearly bigger than the frame's inside: the frame is a smaller thing in the picture
-        return fb  # a logo, digits or a bright bit inside the box cut the dark box: the frame around it is the box
+        return _frame_or_dark(gray, w, fb, db, dark)  # a logo, digits or a bright bit inside the box cut the dark box: the frame around it
     if closed:
         return db
     dim = frame_box(gray, w, h, lit=DIM_LIT, dark=dark)  # a dim grey frame on a dark picture (the inside merges with the dark round it)
     if dim is not None:
-        return dim
+        return _frame_or_dark(gray, w, dim, db, dark)
+    for glit, gdark in GREY_PASSES:  # a frame that is only a little brighter than a grey inside (a thin line, blurred in the sample)
+        grey = frame_box(gray, w, h, lit=glit, dark=gdark)
+        if grey is not None:
+            grey["method"] = "frame-lit"
+            return _frame_or_dark(gray, w, grey, db, dark)
     lit_fb = frame_box(gray, w, h, lit=200, dark=dark, min_dark=0.0)  # a white frame round a bright, moving inside (the video plays in it)
     if lit_fb is not None:
         lit_fb["method"] = "frame-lit"
@@ -345,7 +423,9 @@ def self_test() -> None:
     m = measure(it)
     assert m and m["method"] in ("frame", "frame-lit") and (m["x"], m["y"], m["w"], m["h"]) == (24, 99, 272, 72), m
     assert measure(it, method="dark") is None or measure(it, method="dark")["method"] == "dark"
-    assert measure(picture(150, [(20, 95, 280, 80, 120), (24, 99, 272, 72, 0)]), method="frame-lit") is None  # no white frame
+    m = measure(picture(150, [(20, 95, 280, 80, 120), (24, 99, 272, 72, 0)]), method="frame-lit")  # a grey ring round black: a frame too
+    assert m and (m["x"], m["y"], m["w"], m["h"]) == (24, 99, 272, 72), m
+    assert measure(picture(150, []), method="frame-lit") is None  # nothing at all
 
     # a dim grey frame on a dark picture: the dark inside merges with the dark above it, the frame gives the box
     dimp = picture(12, [(20, 95, 280, 80, 60), (23, 98, 274, 74, 5)])
@@ -356,6 +436,34 @@ def self_test() -> None:
     m = measure(pred)
     assert m and m["method"] == "frame" and (m["x"], m["y"], m["w"], m["h"]) == (43, 113, 234, 54), m
 
+    # a thin white frame, blurred to ~80 in the sample, round a grey inside (~45), a dark strip above it (Defender)
+    dfd = picture(5, [(10, 99, 300, 72, 82), (12, 101, 296, 68, 45)])
+    m = measure(dfd)
+    assert m and m["method"] == "frame-lit" and (m["x"], m["y"], m["w"], m["h"]) == (12, 101, 296, 68), m
+
+    # a dim, rounded frame on black, the black above it as dark as inside (Spiderman): the sides stand outside the lines' ends
+    sp = bytearray(picture(0, [(4, 89, 312, 89, 65), (5, 90, 310, 87, 0)]))
+    for (cx, cy) in ((4, 89), (315, 89), (4, 177), (315, 177)):  # round the corners off
+        for dx in range(3):
+            for dy in range(3):
+                xx, yy = (cx + dx if cx < 100 else cx - dx), (cy + dy if cy < 100 else cy - dy)
+                sp[yy * W + xx] = 0
+    for x in range(4, 316):  # the lines start a little in from the sides
+        if x < 7 or x > 312:
+            sp[89 * W + x] = sp[177 * W + x] = 0
+    m = measure(bytes(sp))
+    assert m and m["method"] == "frame" and m["y"] >= 89 and m["y"] + m["h"] <= 178 and m["w"] >= 300, m
+
+    # speed: a bright, busy picture (lines everywhere at the low thresholds) is measured in well under a second
+    import random
+    import time as _t
+
+    rnd = random.Random(1)
+    busy = bytes(rnd.choice((80, 120, 200, 240)) if (yy // 2) % 2 else rnd.randrange(60, 255) for yy in range(H) for _x in range(W))
+    t0 = _t.time()
+    measure(busy)
+    assert _t.time() - t0 < 3.0, f"measure took {_t.time() - t0:.1f} s on a busy picture"
+
     # a double frame line (lit, dark gap, lit) still closes the dark box's sides
     m = measure(picture(200, [(18, 93, 284, 84, 0), (20, 95, 280, 80, 120), (24, 99, 272, 72, 0)]))
     assert m and m["sides"] == 4, m
@@ -365,6 +473,14 @@ def self_test() -> None:
     f = picture(200, [(24, 99, 272, 72, 0)])
     grab_gray("ffmpeg", "x.PNG", run=lambda cmd, **k: (calls.append(cmd), R(f))[1])
     assert len(calls) == 1 and "-ss" not in calls[0], calls
+    rgb = bytes([10, 20, 30]) * (640 * 360)
+    assert grab_rgb("ffmpeg", "m.mp4", run=lambda cmd, **k: R(rgb)) == rgb
+    assert grab_rgb("ffmpeg", "m.mp4", run=lambda cmd, **k: R(b"")) is None
+
+    def boom(cmd, **k):
+        raise OSError("no ffmpeg")
+
+    assert grab_rgb("ffmpeg", "m.png", run=boom) is None
     print("fitter_measure self-test passed")
 
 

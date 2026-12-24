@@ -333,7 +333,7 @@ def render_full(prev_dir: Path, name: str, rect: list[int] | None, screen: tuple
 
 
 def preview(path: Path, gray: bytes, box: dict[str, Any] | None, rect: list[int] | None, screen: tuple[int, int],
-            popper: list[int] | None = None, vpx: list[int] | None = None) -> None:
+            popper: list[int] | None = None, vpx: list[int] | None = None, rgb: bytes | None = None) -> None:
     """The media (grey, twice the sample size): saved plain in ``base/`` (the page draws the boxes on it, each one can
     be hidden), and as ``path`` with the box found (green: dark box, orange: frame), the 10.8 / Popper position (blue),
     VPX's now (purple) and the new DMD (red) drawn on it."""
@@ -341,6 +341,12 @@ def preview(path: Path, gray: bytes, box: dict[str, Any] | None, rect: list[int]
     sw, k2 = fm.SAMPLE_W, PREVIEW_SCALE
     w, h = sw * k2, fm.SAMPLE_H * k2
     px = bytearray(w * h * 3)
+    if rgb is not None and len(rgb) == w * h * 3:
+        px[:] = rgb  # a color frame of the video: easier to see than the grey one the box is measured on
+        (path.parent / BASE_DIR).mkdir(parents=True, exist_ok=True)
+        write_png(path.parent / BASE_DIR / path.name, w, h, bytes(px))
+        render_full(path.parent, path.name, rect, screen, popper, vpx, box)
+        return
     for y in range(h):
         row = gray[(y // k2) * sw:(y // k2 + 1) * sw]
         for x in range(w):
@@ -384,13 +390,14 @@ def _table_entry(v: Any) -> dict[str, Any]:
     (a plain ``[t, r, b, l]`` list is the older form)."""
 
     if isinstance(v, list) and len(v) == 4:
-        return {"adj": [int(x) for x in v], "manual": None, "method": "auto"}
+        return {"adj": [int(x) for x in v], "manual": None, "method": "auto", "use": ""}
     if not isinstance(v, dict):
-        return {"adj": [0, 0, 0, 0], "manual": None, "method": "auto"}
+        return {"adj": [0, 0, 0, 0], "manual": None, "method": "auto", "use": ""}
     adj = v.get("adj") if isinstance(v.get("adj"), list) and len(v["adj"]) == 4 else [0, 0, 0, 0]
     man = v.get("manual") if isinstance(v.get("manual"), list) and len(v["manual"]) == 4 else None
     meth = v.get("method") if v.get("method") in fm.METHODS else "auto"
-    return {"adj": [int(x) for x in adj], "manual": [int(x) for x in man] if man else None, "method": meth}
+    use = v.get("use") if v.get("use") in ("vpx", "popper") else ""
+    return {"adj": [int(x) for x in adj], "manual": [int(x) for x in man] if man else None, "method": meth, "use": use}
 
 
 def load_table_settings(path: Path | None = None) -> dict[str, dict[str, Any]]:
@@ -407,7 +414,7 @@ def save_table_settings(data: dict[str, dict[str, Any]], path: Path | None = Non
     keep = {}
     for k, v in sorted(data.items()):
         e = _table_entry(v)
-        if any(e["adj"]) or e["manual"] or e["method"] != "auto":
+        if any(e["adj"]) or e["manual"] or e["method"] != "auto" or e["use"]:
             keep[k] = e
     p.write_text(json.dumps(keep, indent=1), encoding="utf-8")
 
@@ -432,6 +439,10 @@ def new_rect(row: dict[str, Any], a: argparse.Namespace) -> list[int] | None:
     sides and the table's nudge."""
 
     t = row.get("adj") or [0, 0, 0, 0]
+    use = row.get("use") or ""
+    keep = row.get("vpx_now") if use == "vpx" else row.get("popper") if use == "popper" else None
+    if keep:
+        return adjust(list(keep), t, a.screen)  # "Use current setting": VPX's or 10.8 / Popper's position as it is
     if row.get("manual"):
         return adjust(row["manual"], t, a.screen)
     if not row.get("base"):
@@ -457,6 +468,23 @@ def write_report(rows: list[dict[str, Any]], path: Path, a: argparse.Namespace) 
     return path
 
 
+def settle(row: dict[str, Any], a: argparse.Namespace) -> None:
+    """A table's own choice wins over the detection: "Use current setting" (VPX's or 10.8 / Popper's), or a box
+    placed by hand."""
+
+    use = row.get("use") or ""
+    if use == "vpx" and row.get("vpx_now"):
+        row["new"] = new_rect(row, a)
+        row["do"] = row["new"] != list(row["vpx_now"])  # nothing to write unless it was nudged
+        row["note"] = "keeps VPX's current position"
+    elif use == "popper" and row.get("popper"):
+        row["new"] = new_rect(row, a)
+        row["do"], row["note"] = True, "uses the 10.8 / Popper position"
+    elif row.get("manual"):
+        row["new"] = new_rect(row, a)
+        row["do"], row["note"] = True, "placed by hand"
+
+
 # --------------------------------------------------------------------------- plan
 
 def plan(tables: Path, a: argparse.Namespace, ffmpeg: str, prev_dir: Path | None, progress: Any = None,
@@ -473,7 +501,7 @@ def plan(tables: Path, a: argparse.Namespace, ffmpeg: str, prev_dir: Path | None
             progress(n, len(folders), folder.name)
         media = scoreview_media(folder)
         ts = _table_entry(tset.get(folder.name))
-        row: dict[str, Any] = {"adj": list(ts["adj"]), "manual": ts["manual"], "pick": ts["method"], "table": folder.name, "folder": str(folder), "media": media.name if media else "", "box": None, "new": None,
+        row: dict[str, Any] = {"adj": list(ts["adj"]), "manual": ts["manual"], "pick": ts["method"], "use": ts["use"], "table": folder.name, "folder": str(folder), "media": media.name if media else "", "box": None, "new": None,
                                "do": False, "note": "", "now_ini": "", "now_pup": ""}
         ini = read_ini_dmd(folder)
         pups = pup_displays(folder)
@@ -512,16 +540,13 @@ def plan(tables: Path, a: argparse.Namespace, ffmpeg: str, prev_dir: Path | None
                         row["note"] = "fit to the dark box"
                     else:
                         row["note"] = f"box closed on only {box['sides']} side(s): check the preview; --force to apply"
-                if row.get("manual"):
-                    row["new"] = new_rect(row, a)
+                settle(row, a)
                 if prev_dir is not None:
                     prev_dir.mkdir(parents=True, exist_ok=True)
                     row["preview"] = preview_name(folder.name)
                     preview(prev_dir / row["preview"], gray, box, row["new"], a.screen,
-                            row["popper"], row["vpx_now"])
-        if row.get("manual"):
-            row["new"] = new_rect(row, a)
-            row["do"], row["note"] = True, "placed by hand"
+                            row["popper"], row["vpx_now"], fm.grab_rgb(ffmpeg, str(media)))
+        settle(row, a)
         rows.append(row)
     return rows
 
@@ -846,6 +871,12 @@ def self_test() -> None:
     assert global_sides(ns) == [11, 12, 13, 14]
     assert new_rect({"base": [100, 100, 200, 50], "adj": [-11, -12, -13, -14]}, ns) == [100, 100, 200, 50]
     assert new_rect({"base": None}, ns) is None
+    assert new_rect({"base": [100, 100, 200, 50], "use": "vpx", "vpx_now": [1, 2, 3, 4]}, ns) == [1, 2, 3, 4]  # as it is: no global edges
+    assert new_rect({"base": [100, 100, 200, 50], "use": "popper", "popper": [5, 6, 7, 8], "adj": [1, 0, 0, 0]}, ns) == [5, 5, 7, 9]
+    assert new_rect({"base": [100, 100, 200, 50], "use": "popper", "popper": None, "adj": [0, 0, 0, 0]}, argparse.Namespace(adjust=[0, 0, 0, 0], grow=0, screen=(1280, 720))) == [100, 100, 200, 50]
+    rw = {"base": [100, 100, 200, 50], "use": "vpx", "vpx_now": [1, 2, 3, 4], "adj": [0, 0, 0, 0], "do": True, "note": ""}
+    settle(rw, ns)
+    assert rw["new"] == [1, 2, 3, 4] and not rw["do"] and "VPX" in rw["note"], rw
     with tempfile.TemporaryDirectory() as td:
         f = Path(td) / "adj.json"
         save_table_adjust({"A": [1, 0, 0, 0], "B": [0, 0, 0, 0]}, f)
