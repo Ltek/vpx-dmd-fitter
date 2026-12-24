@@ -8,7 +8,7 @@ function el(id) {
     addEventListener() {}, querySelectorAll() { return []; }, querySelector() { return el(id + '>q'); }, setPointerCapture() {},
     getBoundingClientRect() { return { left: 0, top: 0, width: 640, height: 360 }; } };
 }
-globalThis.document = { getElementById: el, querySelectorAll() { return []; }, addEventListener() {}, activeElement: null };
+globalThis.document = { getElementById: el, querySelectorAll() { return []; }, addEventListener() {}, activeElement: null, documentElement: { style: { setProperty() {} } } };
 globalThis.location = { reload() {} };
 globalThis.confirm = () => true;
 const calls = [];

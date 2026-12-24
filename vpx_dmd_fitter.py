@@ -267,6 +267,7 @@ BLUE, PURPLE, RED, GREEN, ORANGE = (40, 120, 255), (190, 60, 255), (230, 0, 0), 
 
 BASE_DIR = "base"  # in the preview folder: the pictures without the red box (the page draws it, so it moves as you nudge)
 REPORT = "dmd-fitter-report.csv"  # in the preview folder, so zipping that folder takes everything
+SAMPLE_DIR = "sample"  # in the preview folder: the small grey picture each table is measured on, exactly (for a review)
 
 
 def read_png(path: Path) -> tuple[int, int, bytearray]:
@@ -340,6 +341,9 @@ def preview(path: Path, gray: bytes, box: dict[str, Any] | None, rect: list[int]
 
     sw, k2 = fm.SAMPLE_W, PREVIEW_SCALE
     w, h = sw * k2, fm.SAMPLE_H * k2
+    if len(gray) == sw * fm.SAMPLE_H:
+        (path.parent / SAMPLE_DIR).mkdir(parents=True, exist_ok=True)
+        write_png(path.parent / SAMPLE_DIR / path.name, sw, fm.SAMPLE_H, b"".join(bytes((v, v, v)) for v in gray))
     px = bytearray(w * h * 3)
     if rgb is not None and len(rgb) == w * h * 3:
         px[:] = rgb  # a color frame of the video: easier to see than the grey one the box is measured on
@@ -977,6 +981,8 @@ def self_test() -> None:
         assert (bw, bh) == (640, 360) and bpx[0:3] == bytes((60, 60, 60))
         assert read_png(pv / "T.png")[2][0:3] == bytes(RED)
         assert read_png(pv / BASE_DIR / "T.png")[2][(100 * 640 + 320) * 3:(100 * 640 + 320) * 3 + 3] == bytes((60, 60, 60))  # the plain picture has no boxes
+        sw_, sh_, spx = read_png(pv / SAMPLE_DIR / "T.png")
+        assert (sw_, sh_) == (fm.SAMPLE_W, fm.SAMPLE_H) and spx[0:3] == bytes((60, 60, 60))  # the grey sample, exactly
         assert BLUE in [tuple(read_png(pv / "T.png")[2][(y * 640 + 320) * 3:(y * 640 + 320) * 3 + 3]) for y in range(178, 184)]
         render_full(pv, "T.png", [640, 0, 640, 360], (1280, 720))
         fpx = read_png(pv / "T.png")[2]

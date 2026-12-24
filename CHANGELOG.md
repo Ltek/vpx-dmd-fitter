@@ -1,5 +1,10 @@
 # Changelog
 
+## v2026.12.24.16
+
+- **Choose the color of each box** in a table's large picture, next to its checkbox: the new DMD, 10.8 / Popper, VPX now, the dark box found and a frame found. Pick one that stands out (a red DMD box disappears on a red neon frame). The colors are remembered and used everywhere on the page.
+- **Download results (ZIP)** now also holds `sample\`: the small grey picture each table is measured on, exactly, so a review can check the detection on what the app really sees.
+
 ## v2026.12.24.15
 
 - **Chips in the table list:**

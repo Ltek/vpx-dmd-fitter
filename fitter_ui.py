@@ -174,6 +174,10 @@ def export_zip(st: State) -> tuple[str, bytes]:
         for f in sorted(prev.iterdir()) if prev.is_dir() else []:
             if f.is_file():
                 z.write(f, f"dmd-fitter-preview/{f.name}")
+        sd = prev / core.SAMPLE_DIR  # the grey pictures each table is measured on: what a review needs to check the detection
+        for f in sorted(sd.iterdir()) if sd.is_dir() else []:
+            if f.is_file():
+                z.write(f, f"dmd-fitter-preview/{core.SAMPLE_DIR}/{f.name}")
     return f"dmd-fitter-results-{datetime.now().strftime('%Y%m%d-%H%M')}.zip", buf.getvalue()
 
 
@@ -399,7 +403,7 @@ def serve(a: argparse.Namespace) -> int:
 PAGE = r"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>VPX DMD Fitter</title>
 <style>
-:root{color-scheme:dark;--bg:#0f131a;--card:#171d27;--card2:#1c2330;--border:#344158;--fg:#f0f4f8;--muted:#9aa6b8;--accent:#4aa3ff;--ok:#56d364;--warn:#f0c14b;--err:#ff6b6b}
+:root{--c-new:#ff2a2a;--c-popper:#2878ff;--c-vpx:#be3cff;--c-box:#00c800;--c-frame:#ff8c00;color-scheme:dark;--bg:#0f131a;--card:#171d27;--card2:#1c2330;--border:#344158;--fg:#f0f4f8;--muted:#9aa6b8;--accent:#4aa3ff;--ok:#56d364;--warn:#f0c14b;--err:#ff6b6b}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 'Segoe UI',system-ui,sans-serif}
 header{position:sticky;top:0;z-index:5;background:var(--card);border-bottom:1px solid var(--border);padding:10px 18px;display:flex;gap:14px;align-items:center;flex-wrap:wrap}
 header h1{font-size:18px;margin:0}.brand{display:flex;align-items:center;gap:10px;flex:1}.brand .logo{display:block;width:40px;height:40px}
@@ -423,7 +427,8 @@ td.v{font-family:Consolas,monospace;font-size:12.5px;white-space:nowrap}.pill{di
 progress{width:260px}
 .sides{display:flex;gap:10px;flex-wrap:wrap;color:var(--fg)}.sides input{width:64px}
 .pv{position:relative;width:320px;height:180px}.pv img{position:absolute;inset:0}.pv .ov{position:absolute;box-sizing:border-box;pointer-events:none;border:2px solid}
-.pv .red{position:absolute;border:2px solid #ff2a2a;box-sizing:border-box;pointer-events:none}.ov.blue{border-color:#2878ff}.ov.purple{border-color:#be3cff}.ov.green{border-color:#00c800}.ov.orange{border-color:#ff8c00}
+.pv .red{position:absolute;border:2px solid var(--c-new);box-sizing:border-box;pointer-events:none}.ov.blue{border-color:var(--c-popper)}.ov.purple{border-color:var(--c-vpx)}.ov.green{border-color:var(--c-box)}.ov.orange{border-color:var(--c-frame)}
+input[type=color]{width:26px;height:20px;padding:0;border:1px solid var(--border);border-radius:4px;background:none;cursor:pointer;vertical-align:middle}
 .pv.big .ov{border-width:2px}.shows{display:flex;gap:14px;flex-wrap:wrap;margin:6px 0 0}.shows label{flex-direction:row;align-items:center;gap:5px;color:var(--fg);font-size:13px}
 .nudge{display:grid;grid-template-columns:auto auto;gap:3px 6px;font-size:12px;color:var(--muted);margin-top:6px}.nudge input{width:58px;padding:2px 4px}
 .nudge .ttl{grid-column:1/3;color:var(--fg)}.pv{cursor:zoom-in}
@@ -432,7 +437,7 @@ progress{width:260px}
 #modal .pv.big{width:min(1280px,92vw);height:auto;aspect-ratio:16/9;cursor:default}#modal .pv.big img{width:100%;height:100%}
 #modal .ctl{display:grid;grid-template-columns:repeat(4,auto) 1fr;gap:6px 14px;align-items:center;margin-top:10px}
 #modal .side{display:flex;align-items:center;gap:4px}#modal .side input{width:64px}#modal .side button{padding:2px 9px}
-#modal .pv.big .red{pointer-events:auto;cursor:move;background:rgba(255,42,42,.06)}#modal .pv.big{cursor:crosshair;user-select:none;touch-action:none}
+#modal .pv.big .red{pointer-events:auto;cursor:move}#modal .pv.big{cursor:crosshair;user-select:none;touch-action:none}
 #modal kbd{border:1px solid var(--border);border-radius:4px;padding:0 5px;font-size:11px;background:#0f131a}
 </style></head><body>
 <header><div class="brand"><a href="https://github.com/Ltek" target="_blank" rel="noopener" title="LTek on GitHub"><img class="logo" alt="LTek" width="40" height="40" src="data:image/png;base64,__LOGO__"></a>
@@ -462,8 +467,9 @@ progress{width:260px}
  <div class="small muted">A scan changes nothing: it measures each table's FullDMD media and shows what it would do. <strong>Scan New</strong> measures only new or changed tables (the first time, all of them); <strong>Scan All</strong> measures every table again. Tables this app fixed (still at the position it wrote) are under <em>Fixed</em>.</div>
 </div>
 <div class="card" id="res-card" style="display:none"><h2>Tables</h2>
- <div class="legend small"><span><i class="sw" style="border-color:#2878ff"></i>10.8 / Popper (DmdDevice.ini)</span><span><i class="sw" style="border-color:#be3cff"></i>VPX 10.9 now</span>
-  <span><i class="sw" style="border-color:#e60000"></i>the new DMD</span><span><i class="sw" style="border-color:#00c800"></i>dark box found</span><span><i class="sw" style="border-color:#ff8c00"></i>frame found</span></div>
+ <div class="legend small"><span><i class="sw" style="border-color:var(--c-popper)"></i>10.8 / Popper (DmdDevice.ini)</span><span><i class="sw" style="border-color:var(--c-vpx)"></i>VPX 10.9 now</span>
+  <span><i class="sw" style="border-color:var(--c-new)"></i>the new DMD</span><span><i class="sw" style="border-color:var(--c-box)"></i>dark box found</span><span><i class="sw" style="border-color:var(--c-frame)"></i>frame found</span>
+  <span class="muted">(colors: change them in a table's large picture)</span></div>
  <div class="row pills" id="pills"></div>
  <div class="row"><button class="primary" id="apply">Apply ticked</button><button id="undo">Undo ticked</button>
   <button id="tick-all">Tick all shown</button><button id="tick-none">Untick all</button><span id="ticked" class="small muted"></span>
@@ -474,10 +480,10 @@ progress{width:260px}
 </main>
 <div id="modal"><div class="box"><div class="row" style="margin:0 0 8px"><strong id="m-title" style="flex:1"></strong><button id="m-close">Close</button></div>
  <div class="shows small" id="m-shows">Show:
-  <label><input type="checkbox" data-k="box"> the box found <i class="sw" style="border-color:#00c800"></i></label>
-  <label><input type="checkbox" data-k="popper"> 10.8 / Popper <i class="sw" style="border-color:#2878ff"></i></label>
-  <label><input type="checkbox" data-k="vpx"> VPX now <i class="sw" style="border-color:#be3cff"></i></label>
-  <label><input type="checkbox" data-k="red" checked> the new DMD <i class="sw" style="border-color:#e60000"></i></label>
+  <label><input type="checkbox" data-k="box"> the box found <input type="color" data-c="box" title="Color of the dark box found"><input type="color" data-c="frame" title="Color of a frame found"></label>
+  <label><input type="checkbox" data-k="popper"> 10.8 / Popper <input type="color" data-c="popper" title="Color"></label>
+  <label><input type="checkbox" data-k="vpx"> VPX now <input type="color" data-c="vpx" title="Color"></label>
+  <label><input type="checkbox" data-k="red" checked> the new DMD <input type="color" data-c="new" title="Color: pick one that stands out against this video"></label>
   <label style="margin-left:auto">Brighten <input type="range" id="m-bright" min="1" max="10" step="0.5" value="1" style="width:140px"> <span id="m-bright-v">1x</span></label></div>
  <div class="pv big" id="m-pv"><img id="m-img" alt="">__OVS__<div class="red"></div></div>
  <div class="small" id="m-note" style="margin-top:6px"></div>
@@ -622,6 +628,17 @@ $('m-redetect').onclick = () => guard(async () => {
 document.querySelectorAll('#m-shows input').forEach(c => { c.checked = !!SHOW[c.dataset.k]; c.onchange = () => {
   SHOW[c.dataset.k] = c.checked; try { localStorage.setItem('fitter-show', JSON.stringify(SHOW)); } catch (e) {}
   const row = BYNAME[MT]; if (row) live(row); }; });
+const COLOR_DEF = {new:'#ff2a2a', popper:'#2878ff', vpx:'#be3cff', box:'#00c800', frame:'#ff8c00'};
+let COLORS = (() => { try { return Object.assign({}, COLOR_DEF, JSON.parse(localStorage.getItem('fitter-colors') || '{}')); } catch (e) { return Object.assign({}, COLOR_DEF); } })();
+function applyColors() {
+  const st = document.documentElement.style; Object.entries(COLORS).forEach(([k, v]) => st.setProperty('--c-' + k, v));
+  document.querySelectorAll('input[type=color][data-c]').forEach(c => { c.value = COLORS[c.dataset.c] || COLOR_DEF[c.dataset.c]; });
+}
+document.querySelectorAll('input[type=color][data-c]').forEach(c => {
+  c.addEventListener('click', e => e.stopPropagation());
+  c.oninput = () => { COLORS[c.dataset.c] = c.value; try { localStorage.setItem('fitter-colors', JSON.stringify(COLORS)); } catch (e) {} applyColors(); };
+});
+applyColors();
 let BRIGHT = (() => { try { return parseFloat(localStorage.getItem('fitter-bright') || '1') || 1; } catch (e) { return 1; } })();
 function applyBright() {
   document.querySelectorAll('.pv img').forEach(i => { i.style.filter = BRIGHT > 1 ? `brightness(${BRIGHT})` : ''; });
@@ -857,6 +874,7 @@ def self_test() -> None:
             zn = zipfile.ZipFile(io.BytesIO(data)).namelist()
             assert name.endswith(".zip") and "dmd-fitter-preview/" + core.REPORT in zn and "dmd-fitter-preview/" + r["preview"] in zn, zn
             assert not any("/base/" in n for n in zn), zn
+            assert any("/sample/" in n for n in zn), zn
             rep_text = zipfile.ZipFile(io.BytesIO(data)).read("dmd-fitter-preview/" + core.REPORT).decode()
             assert "adjust this table" in rep_text and r["table"] in rep_text
             assert b"19,394,1244,317" in (t / "Cirqus Voltaire (Bally 1997)" / "C.ini").read_bytes()
