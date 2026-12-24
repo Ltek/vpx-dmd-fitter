@@ -139,6 +139,93 @@ def stage(zip_path: Path, app_dir: Path) -> Path:
     return target
 
 
+# --------------------------------------------------------------------------- install & restart (the VPX Migration Wizard's way)
+
+LOG_NAME = "vpxfitter-update.log"
+
+
+def _bat_arg(a: str) -> str:
+    return a if re.fullmatch(r"[0-9A-Za-z_.:\\/=+-]+", a) else '"' + a.replace('"', "") + '"'
+
+
+def helper_script(app_dir: Path, pid: int, args: list[str], console_pid: int = 0, version: str = "") -> str:
+    """The ``.bat`` that waits for the app (and the console window running ``run_fitter.bat``) to close, copies the
+    staged update (``_update\\ready``) over the app, keeping the replaced files in ``_previous\\last``, and starts it
+    again.  Every step goes to ``vpxfitter-update.log`` in the app's folder."""
+
+    app = str(app_dir)
+    pid, cpid = int(pid), int(console_pid or 0)
+    ver = re.sub(r"[^0-9A-Za-z.\-]", "", version)
+    lines = [
+        "@echo off",
+        "setlocal",
+        "title VPX DMD Fitter update",
+        f'set "APP={app}"',
+        'set "NEW=%APP%\\' + UPDATE_DIR + "\\" + READY + '"',
+        'set "BAK=%APP%\\_previous\\last"',
+        'set "LOG=%APP%\\' + LOG_NAME + '"',
+        f'echo [%date% %time%] Installing VPX DMD Fitter {ver}. Waiting for the app to close... >> "%LOG%"',
+        "echo Installing VPX DMD Fitter " + ver + ". Please wait...",
+        "set /a WAITED=0",
+        ":wait",
+        f'tasklist /FI "PID eq {pid}" 2>nul | find " {pid} " >nul',
+        "if errorlevel 1 goto closed",
+        "set /a WAITED+=1",
+        "if %WAITED% GEQ 120 goto timeout",
+        "ping -n 2 127.0.0.1 >nul",
+        "goto wait",
+        ":timeout",
+        'echo [%date% %time%] The app did not close within 2 minutes: nothing was installed. >> "%LOG%"',
+        "goto start",
+        ":closed",
+    ] + ([
+        "set /a WAITED=0",
+        ":waitcon",
+        f'tasklist /FI "PID eq {cpid}" /FI "IMAGENAME eq cmd.exe" 2>nul | find " {cpid} " >nul',
+        "if errorlevel 1 goto concl",
+        "set /a WAITED+=1",
+        f"if %WAITED% GEQ 15 taskkill /PID {cpid} >nul 2>&1",
+        "if %WAITED% GEQ 20 goto concl",
+        "ping -n 2 127.0.0.1 >nul",
+        "goto waitcon",
+        ":concl",
+    ] if cpid else []) + [
+        "ping -n 2 127.0.0.1 >nul",
+        'if not exist "%NEW%\\vpx_dmd_fitter.py" goto start',
+        'if not exist "%BAK%" mkdir "%BAK%"',
+        'robocopy "%APP%" "%BAK%" *.py *.md *.bat /R:2 /W:1 /NFL /NDL /NJH /NJS /NP >> "%LOG%" 2>&1',
+        'robocopy "%NEW%" "%APP%" /E /R:10 /W:3 /NFL /NDL /NJH /NJS /NP >> "%LOG%" 2>&1',
+        "if errorlevel 8 goto failed",
+        f'echo [%date% %time%] Installed {ver}. >> "%LOG%"',
+        'rmdir /s /q "%APP%\\' + UPDATE_DIR + '" >nul 2>&1',
+        "goto start",
+        ":failed",
+        'echo [%date% %time%] Copying the new files failed (a file may be in use, or blocked by antivirus). Putting the old version back. >> "%LOG%"',
+        'robocopy "%BAK%" "%APP%" /R:10 /W:3 /NFL /NDL /NJH /NJS /NP >> "%LOG%" 2>&1',
+        ":start",
+        'echo [%date% %time%] Starting the app again. >> "%LOG%"',
+        'start "VPX DMD Fitter" /min /D "%APP%" cmd /c ""%APP%\\run_fitter.bat" ' + " ".join(_bat_arg(a) for a in args) + '"',
+        "endlocal",
+        'del "%~f0" >nul 2>&1 & exit',  # one line: cmd has read it before the file goes
+    ]
+    return "\r\n".join(lines) + "\r\n"
+
+
+def launch_helper(script: str, temp_dir: Path | None = None, popen: Callable[..., Any] | None = None) -> Path:
+    """Write the helper into TEMP and start it in its own (minimised) console window, detached from this one."""
+
+    import subprocess
+    import tempfile
+
+    d = temp_dir or Path(tempfile.gettempdir())
+    f = d / f"vpxfitter-update-{os.getpid()}.bat"
+    f.write_bytes(script.encode("mbcs" if os.name == "nt" else "utf-8", errors="replace"))
+    flags = 0x00000008 | 0x00000200 if os.name == "nt" else 0  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+    (popen or subprocess.Popen)(["cmd", "/c", "start", "VPX DMD Fitter update", "/min", "cmd", "/c", str(f)],
+                                creationflags=flags, close_fds=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return f
+
+
 def self_test() -> None:
     import tempfile
 
@@ -209,6 +296,16 @@ def self_test() -> None:
             raise AssertionError("an unsafe path was staged")
         except OSError as exc:
             assert "unsafe" in str(exc)
+    # the restart helper: waits for both processes, installs from _update\\ready, keeps the old files, starts again
+    hs = helper_script(Path(r"C:\\vPinball\\vpxfitter"), 4242, ["--ui", "--no-browser", "--port", "8123"], console_pid=777, version="2026.12.24.12")
+    assert 'find " 4242 "' in hs and 'find " 777 "' in hs and "ping -n 2" in hs and "timeout /t" not in hs, hs
+    assert 'set "NEW=%APP%\\_update\\ready"' in hs and 'robocopy "%NEW%" "%APP%" /E' in hs and "_previous\\last" in hs
+    assert '"%APP%\\run_fitter.bat" --ui --no-browser --port 8123' in hs and hs.endswith("exit\r\n") and "vpxfitter-update.log" in hs
+    assert "777" not in helper_script(Path("C:\\x"), 1, [], 0)
+    calls: list[Any] = []
+    with tempfile.TemporaryDirectory() as td2:
+        f = launch_helper("@echo off\r\n", Path(td2), popen=lambda cmd, **k: calls.append(cmd))
+        assert f.is_file() and calls and calls[0][:3] == ["cmd", "/c", "start"] and calls[0][-1] == str(f), calls
     print("fitter_selfupdate self-test passed")
 
 

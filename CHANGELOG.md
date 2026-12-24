@@ -1,5 +1,9 @@
 # Changelog
 
+## v2026.12.24.12
+
+- **Fixed: Update & restart hung on "Installing ... and starting again".** The restart now works the way the VPX Migration Wizard's does: a helper in its own (minimised) window waits for the app and for the window running `run_fitter.bat` to close, copies the new files in (the replaced ones go to `_previous\last`; if the copy fails, they are put back), and starts the app again on the same port; the page reloads by itself. Every step is written to `vpxfitter-update.log` in the app's folder. If the app is not back within 90 seconds, the page says so.
+
 ## v2026.12.24.11
 
 - **Show or hide each box in the large picture:** the box found, 10.8 / Popper, VPX now, and the new DMD each have a checkbox. By default only the new DMD (red) shows, so its lines are easy to see; your choice is remembered. The small pictures in the list still show all of them.

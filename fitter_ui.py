@@ -280,7 +280,7 @@ def handle(st: State, path: str, body: dict[str, Any]) -> dict[str, Any]:
         upd.stage(z, core.HERE)
         if os.name != "nt" or not (core.HERE / "run_fitter.bat").is_file():
             return {"restart": False, "message": f"Downloaded {info['latest']}: it installs the next time you start run_fitter.bat."}
-        st.restart = True
+        st.restart = str(info["latest"])
         st.stop.set()
         return {"restart": True, "message": f"Installing {info['latest']} and starting again ..."}
     if path == "/api/quit":
@@ -354,19 +354,12 @@ def make_handler(st: State, page: str) -> type[BaseHTTPRequestHandler]:
     return H
 
 
-def _restart(port: int) -> None:
-    """Start run_fitter.bat again on the same port once this process is gone (it installs the staged update first)."""
+def _restart(port: int, version: str = "") -> None:
+    """The VPX Migration Wizard's way: a helper in its own console window waits for this app and the window running
+    run_fitter.bat to close, installs the staged update and starts run_fitter.bat again on the same port."""
 
-    bat = core.HERE / "run_fitter.bat"
-    helper = Path(os.environ.get("TEMP", str(core.HERE))) / f"vpxfitter-restart-{os.getpid()}.bat"
-    helper.write_text("\r\n".join([
-        "@echo off",
-        f":wait\r\ntasklist /FI \"PID eq {os.getpid()}\" 2>nul | find \"{os.getpid()}\" >nul && (timeout /t 1 >nul & goto wait)",
-        f'start "" /D "{core.HERE}" cmd /c ""{bat}" --ui --no-browser --port {port}"',
-        'del "%~f0"',
-    ]) + "\r\n", encoding="utf-8")
-    subprocess.Popen(["cmd", "/c", str(helper)], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "DETACHED_PROCESS", 0),
-                     close_fds=True)
+    console = os.getppid() if os.name == "nt" else 0  # the cmd.exe running run_fitter.bat
+    upd.launch_helper(upd.helper_script(core.HERE, os.getpid(), ["--ui", "--no-browser", "--port", str(port)], console, version))
 
 
 def serve(a: argparse.Namespace) -> int:
@@ -389,7 +382,7 @@ def serve(a: argparse.Namespace) -> int:
         pass
     httpd.shutdown()
     if st.restart:
-        _restart(port)
+        _restart(port, str(st.restart))
     return 0
 
 
@@ -706,8 +699,9 @@ $('upd-btn').onclick = () => guard(async () => {
   if (!confirm('Download the new version, install it and start again? The page reloads by itself.')) return;
   $('upd-btn').disabled = true; banner('Downloading ...');
   const r = await api('/api/update'); banner(r.message, 'ok');
-  if (r.restart) { const t0 = Date.now(); const wait = setInterval(async () => {
-    try { const x = await fetch('/', {cache:'no-store'}); if (x.ok && Date.now() - t0 > 3000) { clearInterval(wait); location.reload(); } } catch (e) {}
+  if (r.restart) { const t0 = Date.now(); let down = false; const wait = setInterval(async () => {
+    try { const x = await fetch('/', {cache:'no-store'}); if (x.ok && down) { clearInterval(wait); location.reload(); } } catch (e) { down = true; }
+    if (Date.now() - t0 > 90000) { clearInterval(wait); banner('The app did not come back within 90 seconds. Start run_fitter.bat yourself; if the update did not install, send vpxfitter-update.log from the app\'s folder.', 'err'); }
   }, 1500); }
 });
 setInterval(() => api('/api/ping').catch(() => {}), 10000);
