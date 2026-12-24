@@ -521,6 +521,35 @@ def last_applied(folder: Path) -> dict[str, Any] | None:
     return None
 
 
+def fixed_unchanged(folder: Path, vpx_now: list[int] | None, sig: list[Any]) -> dict[str, Any] | None:
+    """The table's last Apply when the table is still at the position this app wrote and its media did not change since.
+    An Apply recorded before the media's signature was kept (2026.12.24.17) gets the media as it is now, once
+    (the position still being the app's says the table was not touched since)."""
+
+    if not vpx_now:
+        return None
+    lp = folder / BACKUP_DIR / LOG
+    try:
+        log = json.loads(lp.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    entries = [e for e in (log if isinstance(log, list) else []) if isinstance(e, dict) and isinstance(e.get("after"), list) and len(e["after"]) == 4]
+    if not entries or list(entries[-1]["after"]) != list(vpx_now):
+        return None
+    last = entries[-1]
+    if "media" not in last:  # an older record: take the media as it is now, and keep it
+        stamp = last.get("at")
+        for e in log:
+            if isinstance(e, dict) and e.get("at") == stamp and "media" not in e:
+                e["media"] = sig
+        try:
+            lp.write_text(json.dumps(log, indent=1), encoding="utf-8")
+        except OSError:
+            pass
+        return last
+    return last if last.get("media") == sig else None
+
+
 def fmt_stamp(stamp: str) -> str:
     m = re.fullmatch(r"(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})\d{2}", stamp or "")
     return f"{m.group(1)}-{m.group(2)}-{m.group(3)} {m.group(4)}:{m.group(5)}" if m else stamp
@@ -584,6 +613,16 @@ def plan(tables: Path, a: argparse.Namespace, ffmpeg: str, prev_dir: Path | None
             key = measure_key(a, ts["method"])
             hit = cache.get(folder.name) if use_cache else None
             pv = (prev_dir / BASE_DIR / preview_name(folder.name)) if prev_dir is not None else None
+            fixed = fixed_unchanged(folder, row.get("vpx_now"), sig) if use_cache and not (hit and hit.get("sig") == sig and hit.get("key") == key) else None
+            if fixed is not None:
+                # Fixed earlier by this app, still at that position, and its media did not change since: nothing to measure
+                row.update(new=list(row["vpx_now"]), do=False, cached=True, skipped=True, applied_at=fixed.get("at", ""), applied_match=True,
+                           note="fixed earlier (applied by this app" + (f", {fmt_stamp(fixed.get('at', ''))})" if fixed.get("at") else ")") + ": not measured again")
+                if prev_dir is not None and pv is not None and pv.is_file():
+                    row["preview"] = preview_name(folder.name)
+                    render_full(prev_dir, row["preview"], row["new"], a.screen, row["popper"], row["vpx_now"], None)
+                rows.append(row)
+                continue
             if hit and hit.get("sig") == sig and hit.get("key") == key and (pv is None or pv.is_file()):
                 measured, box, gray = True, hit.get("box"), None  # the media and the way it is measured did not change
                 row["cached"] = True
@@ -593,6 +632,8 @@ def plan(tables: Path, a: argparse.Namespace, ffmpeg: str, prev_dir: Path | None
                 box = fm.measure(gray, method=ts["method"]) if measured else None
                 if measured:
                     cache[folder.name] = {"sig": sig, "key": key, "box": box, "at": datetime.now().strftime("%Y-%m-%d %H:%M")}
+                    if n % 10 == 0:
+                        save_cache(cache, cache_path)  # as it goes: a scan that is stopped keeps what it measured
             if not measured:
                 row["note"] = "ffmpeg could not read the media: left alone" if ffmpeg else "ffmpeg not found: left alone"
             else:
@@ -720,7 +761,9 @@ def apply(rows: list[dict[str, Any]], stamp: str) -> list[str]:
             dest = bak / (p.parent.name + "__" + p.name if where == "displays.pup" else p.name)
             shutil.copy2(p, dest)
             write_new(p, fn(p.read_bytes(), r["new"]))
-            log.append({"file": str(p), "backup": str(dest), "where": where, "after": r["new"], "at": stamp})
+            med = scoreview_media(folder)
+            log.append({"file": str(p), "backup": str(dest), "where": where, "after": r["new"], "at": stamp,
+                        "media": media_signature(med) if med else None})
             done.append(f"{r['table']}: {where} -> {r['new']}")
         log_path.write_text(json.dumps(log, indent=1), encoding="utf-8")
     return done
@@ -1087,7 +1130,30 @@ def self_test() -> None:
             calls.clear()
             plan(t, a, "ffmpeg", t / "prev", use_cache=False)  # "Scan All" measures everything
             assert len(calls) == 2, calls
-            assert len(undo(t, [])) == 2 and b"19,314,985,265" in (f1 / "Framed.ini").read_bytes() and (f1 / "pupvideos" / "rom" / "displays.pup").read_bytes() == pup
+            # a Fixed table whose media did not change since it was applied: not measured by Scan New, even without the cache
+            (t / "cache.json").unlink()
+            apply([dict(rr, do=True) for rr in plan(t, a, "ffmpeg", t / "prev") if rr["table"] == "Framed"], "T2")
+            (t / "cache.json").unlink()
+            calls.clear()
+            r4 = {rr["table"]: rr for rr in plan(t, a, "ffmpeg", t / "prev", use_cache=True)}
+            assert not [c for c in calls if "Framed" in c] and r4["Framed"].get("skipped") and r4["Framed"]["applied_match"], (calls, r4["Framed"])
+            assert json.loads((f1 / BACKUP_DIR / LOG).read_text())[-1]["media"] == media_signature(mfile)
+            mfile.write_bytes(b"xyz")  # the video changed after it was applied: measured again
+            calls.clear()
+            plan(t, a, "ffmpeg", t / "prev", use_cache=True)
+            assert [c for c in calls if "Framed" in c], calls
+            # an Apply recorded by an older version (no media): taken as unchanged once, and the media is written into it
+            lg = json.loads((f1 / BACKUP_DIR / LOG).read_text())
+            for e in lg:
+                e.pop("media", None)
+            (f1 / BACKUP_DIR / LOG).write_text(json.dumps(lg))
+            (t / "cache.json").unlink()
+            calls.clear()
+            r5 = {rr["table"]: rr for rr in plan(t, a, "ffmpeg", t / "prev", use_cache=True)}
+            vpx_ok = r5["Framed"].get("skipped")
+            assert vpx_ok and not [c for c in calls if "Framed" in c], (calls, r5["Framed"])
+            assert all("media" in e for e in json.loads((f1 / BACKUP_DIR / LOG).read_text()) if e.get("at") == lg[-1]["at"])
+            assert len(undo(t, [])) >= 2 and b"19,314,985,265" in (f1 / "Framed.ini").read_bytes() and (f1 / "pupvideos" / "rom" / "displays.pup").read_bytes() == pup
     finally:
         fm.grab_gray = real_grab  # type: ignore[assignment]
     print("vpx_dmd_fitter self-test passed")

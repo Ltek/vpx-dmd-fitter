@@ -1,5 +1,11 @@
 # Changelog
 
+## v2026.12.24.17
+
+- **Scan New skips the tables you fixed.** A table this app applied, still at that position, and whose video or picture did not change since, is not measured again: it shows as Fixed straight away. Each Apply now also records the media's name, size and time in the table's `vpxwiz-backup\dmd-fitter.json`.
+- **Older Apply records are migrated:** one made before this version (without the media) counts as unchanged when the table is still at the position the app wrote, and gets the media's details written into it, once.
+- Scan New saves what it measured every 10 tables, so a scan that is stopped keeps its work.
+
 ## v2026.12.24.16
 
 - **Choose the color of each box** in a table's large picture, next to its checkbox: the new DMD, 10.8 / Popper, VPX now, the dark box found and a frame found. Pick one that stands out (a red DMD box disappears on a red neon frame). The colors are remembered and used everywhere on the page.
