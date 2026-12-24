@@ -1,0 +1,59 @@
+<h1 align="center">VPX DMD Fitter</h1>
+
+<p align="center">
+  <strong>Put each table's DMD exactly in the dark box its own FullDMD video or image leaves for it</strong><br>
+  For VPX 10.9 vPins. A companion to the <a href="https://github.com/Ltek/vpx-migration-wizard">VPX Migration Wizard</a> and the <a href="https://github.com/Ltek/vpx-medialoop">MediaLoop</a> plugin.
+</p>
+
+<p align="center">
+  <a href="https://github.com/Ltek/vpx-dmd-fitter/raw/release-files/vpx-dmd-fitter-latest.zip"><strong>⬇️ Download the Windows portable ZIP</strong></a> · no Python needed
+</p>
+
+---
+
+## Why
+
+FullDMD videos and images are all different: each draws its own dark box, in its own place and size, for the DMD. A position carried over from 10.8's `DmdDevice.ini` is only right when the screen and the media match what you had then, and many do not. The fitter assumes nothing about size or place. It measures each table's own `(ScoreView)` media and works out where the DMD goes.
+
+## What it does
+
+- Looks at each table's `medias\(ScoreView) *` video or image, takes a few small frames with ffmpeg and keeps the darkest value of every pixel, so animated bits do not close the box.
+- Finds the largest dark rectangle of DMD shape and checks how many of its sides are closed by a frame (4 is a clear box).
+- Places a DMD of the right shape (4:1 by default, `--aspect`, or the whole box with `--fill`) centered in it, scaled to your DMD screen (1280x720 by default).
+- Writes it where the table reads it: `[Plugin.MediaLoop] ScoreView.DMD` in the table's own `.ini`, and the ScoreView entry of a PuP pack's `displays.pup`.
+- A table with no (ScoreView) media, or no clear box, is listed and left alone.
+
+## Safe by default
+
+- **A dry run first.** You get a CSV report and one picture per table with the dark box (green) and the proposed DMD (red) drawn on the media.
+- `--apply` writes. Every file is backed up into the table's `vpxwiz-backup` folder first, and written as a new file so a hardlink to 10.8 is never edited.
+- `--undo` puts everything back.
+- Only boxes closed on at least 3 sides are applied (`--min-sides`; `--force` to take the rest).
+
+## Use
+
+Extract the ZIP on the vPin and open a Command Prompt in its folder:
+
+```
+run_fitter.bat --only "Cirqus"            dry run for the tables whose folder name has "Cirqus"
+run_fitter.bat --only "Cirqus" --apply
+run_fitter.bat                            dry run for every table
+run_fitter.bat --apply                    every table with a clear box
+run_fitter.bat --undo
+```
+
+It needs **ffmpeg**: it finds `tools\ffmpeg.exe`, `PinUPSystem\Recordings\ffmpeg.exe` (PinUP Popper ships one), or one on `PATH`; or give `--ffmpeg <path>`.
+
+By default it reads `C:\vPinball\VPinballX\Tables` (`--tables` to change) and a 1280x720 DMD screen (`--screen`).
+
+## Updates
+
+`run_fitter.bat --check-update` looks on GitHub; `--update` downloads the newest build and installs it the next time you start `run_fitter.bat` (the files it replaces are kept in `_previous\last`).
+
+## Status
+
+Early. The measuring is tested on made-up pictures; check the preview pictures before you apply, and tell me about any media it gets wrong.
+
+## Credits
+
+MIT licensed. Made by [LTek](https://github.com/Ltek).

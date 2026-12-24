@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+release/
+build/
+_update/
+_previous/
+*.part
+dmd-fitter-report*.csv
+dmd-fitter-preview/
