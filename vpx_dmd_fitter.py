@@ -265,10 +265,62 @@ def preview_name(table: str) -> str:
 BLUE, PURPLE, RED, GREEN, ORANGE = (40, 120, 255), (190, 60, 255), (230, 0, 0), (0, 200, 0), (255, 140, 0)
 
 
+BASE_DIR = "base"  # in the preview folder: the pictures without the red box (the page draws it, so it moves as you nudge)
+REPORT = "dmd-fitter-report.csv"  # in the preview folder, so zipping that folder takes everything
+
+
+def read_png(path: Path) -> tuple[int, int, bytearray]:
+    """A PNG this app wrote (RGB, filter 0 on every row)."""
+
+    d = path.read_bytes()
+    i, w, h, idat = 8, 0, 0, b""
+    while i < len(d):
+        n = struct.unpack(">I", d[i:i + 4])[0]
+        kind, c = d[i + 4:i + 8], d[i + 8:i + 8 + n]
+        if kind == b"IHDR":
+            w, h = struct.unpack(">II", c[:8])
+        elif kind == b"IDAT":
+            idat += c
+        i += 12 + n
+    raw = zlib.decompress(idat)
+    s = w * 3
+    return w, h, bytearray(b"".join(raw[y * (s + 1) + 1:(y + 1) * (s + 1)] for y in range(h)))
+
+
+def _draw_rect(px: bytearray, w: int, h: int, r: list[int] | None, screen: tuple[int, int], col: tuple[int, int, int], thick: int = 2) -> None:
+    if not r:
+        return
+    k = w / screen[0]
+    for t in range(thick):
+        x0, y0, x1, y1 = int(r[0] * k) + t, int(r[1] * k) + t, int((r[0] + r[2]) * k) - t, int((r[1] + r[3]) * k) - t
+        for x in range(max(x0, 0), min(x1, w)):
+            for y in (y0, y1 - 1):
+                if 0 <= y < h:
+                    px[(y * w + x) * 3:(y * w + x) * 3 + 3] = bytes(col)
+        for y in range(max(y0, 0), min(y1, h)):
+            for x in (x0, x1 - 1):
+                if 0 <= x < w:
+                    px[(y * w + x) * 3:(y * w + x) * 3 + 3] = bytes(col)
+
+
+def render_full(prev_dir: Path, name: str, rect: list[int] | None, screen: tuple[int, int]) -> Path | None:
+    """``<name>`` = ``base/<name>`` with the red DMD drawn on it (what is zipped for a review)."""
+
+    base = prev_dir / BASE_DIR / name
+    if not base.is_file():
+        return None
+    w, h, px = read_png(base)
+    _draw_rect(px, w, h, rect, screen, RED, 2)
+    out = prev_dir / name
+    write_png(out, w, h, bytes(px))
+    return out
+
+
 def preview(path: Path, gray: bytes, box: dict[str, Any] | None, rect: list[int] | None, screen: tuple[int, int],
             popper: list[int] | None = None, vpx: list[int] | None = None) -> None:
     """The media (grey, twice the sample size) with the box (green: dark box, orange: frame), the 10.8 / Popper position
-    (blue), the VPX 10.9 position now (purple) and the proposed DMD (red) drawn on it."""
+    (blue) and the VPX 10.9 position now (purple): saved without the red DMD in ``base/``, and with it (``rect``) as
+    ``path``."""
 
     sw, sh, k2 = fm.SAMPLE_W, fm.SAMPLE_H, PREVIEW_SCALE
     w, h = sw * k2, sh * k2
@@ -302,8 +354,85 @@ def preview(path: Path, gray: bytes, box: dict[str, Any] | None, rect: list[int]
                   GREEN if box.get("method", "dark") == "dark" else ORANGE)
     on_screen(popper, BLUE, 2)
     on_screen(vpx, PURPLE, 2)
+    (path.parent / BASE_DIR).mkdir(parents=True, exist_ok=True)
+    write_png(path.parent / BASE_DIR / path.name, w, h, bytes(px))
     on_screen(rect, RED, 2)
     write_png(path, w, h, bytes(px))
+
+
+# --------------------------------------------------------------------------- adjustments
+
+ADJUST_FILE = "dmd-fitter-adjust.json"  # next to the app: the per-table nudges, kept between runs
+
+
+def parse_sides(text: str) -> list[int]:
+    """``"T,R,B,L"`` (pixels each side moves out; negative: in) -> ``[t, r, b, l]``.  One number means all four."""
+
+    parts = [p for p in re.split(r"[\s,;]+", str(text or "").strip()) if p]
+    if not parts:
+        return [0, 0, 0, 0]
+    nums = [int(float(p)) for p in parts]
+    if len(nums) == 1:
+        return nums * 4
+    if len(nums) != 4:
+        raise ValueError("give four numbers: top, right, bottom, left")
+    return nums
+
+
+def adjust(rect: list[int], sides: list[int], screen: tuple[int, int]) -> list[int]:
+    """Move each edge of ``rect`` out by ``sides`` = ``[top, right, bottom, left]`` pixels (in when negative), on the screen."""
+
+    t, r, b, l = (list(sides) + [0, 0, 0, 0])[:4]
+    x0, y0 = max(0, rect[0] - l), max(0, rect[1] - t)
+    x1, y1 = min(screen[0], rect[0] + rect[2] + r), min(screen[1], rect[1] + rect[3] + b)
+    return [x0, y0, max(1, x1 - x0), max(1, y1 - y0)]
+
+
+def load_table_adjust(path: Path | None = None) -> dict[str, list[int]]:
+    p = path or HERE / ADJUST_FILE
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return {str(k): [int(x) for x in v][:4] for k, v in data.items() if isinstance(v, list) and len(v) == 4} if isinstance(data, dict) else {}
+
+
+def save_table_adjust(data: dict[str, list[int]], path: Path | None = None) -> None:
+    p = path or HERE / ADJUST_FILE
+    keep = {k: v for k, v in sorted(data.items()) if any(v)}
+    p.write_text(json.dumps(keep, indent=1), encoding="utf-8")
+
+
+def global_sides(a: argparse.Namespace) -> list[int]:
+    g = list(getattr(a, "adjust", None) or [0, 0, 0, 0])
+    grow_px = int(getattr(a, "grow", 0) or 0)
+    return [v + grow_px for v in g]
+
+
+def new_rect(row: dict[str, Any], a: argparse.Namespace) -> list[int] | None:
+    """The DMD to write: the fitted box, moved by the global sides and the table's own nudge."""
+
+    if not row.get("base"):
+        return None
+    g, t = global_sides(a), row.get("adj") or [0, 0, 0, 0]
+    return adjust(row["base"], [g[i] + t[i] for i in range(4)], a.screen)
+
+
+def write_report(rows: list[dict[str, Any]], path: Path, a: argparse.Namespace) -> Path:
+    def fmt(rr: list[int] | None) -> str:
+        return ",".join(str(n) for n in rr) if rr else ""
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        w.writerow(["table", "media", "10.8 / Popper (DmdDevice.ini)", "10.8 from", "VPX 10.9 now", "VPX from", "now (ini)", "now (displays.pup)",
+                    "method", "box sides", "box (fitted)", "adjust all (T,R,B,L)", "adjust this table (T,R,B,L)", "new", "action", "note", "preview"])
+        for r in rows:
+            w.writerow([r["table"], r["media"], fmt(r.get("popper")), r.get("popper_from", ""), fmt(r.get("vpx_now")), r.get("vpx_from", ""),
+                        r["now_ini"], r["now_pup"], (r["box"] or {}).get("method", ""), r["box"]["sides"] if r["box"] else "",
+                        fmt(r.get("base")), fmt(global_sides(a)), fmt(r.get("adj")), fmt(r.get("new")), "apply" if r["do"] else "leave", r["note"],
+                        r.get("preview", "")])
+    return path
 
 
 # --------------------------------------------------------------------------- plan
@@ -311,6 +440,9 @@ def preview(path: Path, gray: bytes, box: dict[str, Any] | None, rect: list[int]
 def plan(tables: Path, a: argparse.Namespace, ffmpeg: str, prev_dir: Path | None, progress: Any = None,
          dd: dict[str, dict[str, int]] | None = None, origin: tuple[int, int] | None = None) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
+    tadj = getattr(a, "table_adjust", None)
+    if tadj is None:
+        tadj = load_table_adjust()
     folders = [p for p in sorted(tables.iterdir()) if p.is_dir() and (not a.only or any(o.casefold() in p.name.casefold() for o in a.only))]
     for n, folder in enumerate(folders, 1):
         if progress is not None:
@@ -338,7 +470,9 @@ def plan(tables: Path, a: argparse.Namespace, ffmpeg: str, prev_dir: Path | None
                 if box is None:
                     row["note"] = "no clear box in the media: place the DMD by hand"
                 else:
-                    new = fm.grow(fm.fit_dmd(box, a.screen, a.aspect), a.grow, a.screen)
+                    row["base"] = fm.fit_dmd(box, a.screen, a.aspect)
+                    row["adj"] = list(tadj.get(folder.name, [0, 0, 0, 0]))
+                    new = new_rect(row, a)
                     row["new"] = new
                     method = box.get("method", "dark")
                     ok = method == "frame" or (method == "dark" and box["sides"] >= a.min_sides)
@@ -547,6 +681,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--aspect", type=float, default=None, help="keep this DMD shape (width / height, 128x32 is 4) centered in the box; default: the whole box")
     ap.add_argument("--fill", action="store_true", help=argparse.SUPPRESS)  # the default since 2026.12.24.5
     ap.add_argument("--grow", type=int, default=0, help="make the DMD this many pixels larger on every side (negative: smaller)")
+    ap.add_argument("--adjust", type=parse_sides, default=[0, 0, 0, 0], metavar="T,R,B,L",
+                    help="move each edge of every DMD out by these pixels (top, right, bottom, left; negative: in). Per-table nudges set on the page are added")
     ap.add_argument("--min-sides", type=int, default=3, help="apply only boxes closed by a frame on at least this many sides (default 3)")
     ap.add_argument("--force", action="store_true", help="apply boxes with fewer closed sides too")
     ap.add_argument("--only", action="append", default=[], help="only tables whose folder name contains this (repeatable)")
@@ -626,15 +762,7 @@ def main(argv: list[str] | None = None) -> int:
     for r in rows:
         print(f"{r['table'][:40]:40} {fmt(r['popper']):19} {fmt(r['vpx_now']):19} {'->' if r['do'] else '  '} {fmt(r['new']):19} {r['note']}")
     print(f"\n{len(todo)} table(s) would change, {len(rows) - len(todo)} left alone.")
-    rep = HERE / "dmd-fitter-report.csv"
-    with rep.open("w", newline="", encoding="utf-8") as f:
-        w = csv.writer(f)
-        w.writerow(["table", "media", "10.8 / Popper (DmdDevice.ini)", "10.8 from", "VPX 10.9 now", "VPX from", "now (ini)", "now (displays.pup)",
-                    "method", "box sides", "new", "action", "note"])
-        for r in rows:
-            w.writerow([r["table"], r["media"], fmt(r["popper"]) if r["popper"] else "", r["popper_from"], fmt(r["vpx_now"]) if r["vpx_now"] else "", r["vpx_from"],
-                        r["now_ini"], r["now_pup"], (r["box"] or {}).get("method", ""), r["box"]["sides"] if r["box"] else "",
-                        fmt(r["new"]) if r["new"] else "", "apply" if r["do"] else "leave", r["note"]])
+    rep = write_report(rows, prev / REPORT, a)
     print(f"Report: {rep}\nPreview pictures: {prev}\n  blue: 10.8 / Popper (DmdDevice.ini)   purple: VPX 10.9 now   red: the new DMD   green / orange: the box found (dark box / frame)")
     if not a.apply:
         print("Dry run: nothing was changed. Add --apply to write.")
@@ -675,6 +803,36 @@ def self_test() -> None:
         deep.mkdir(parents=True)
         (deep / "ffmpeg.exe").write_bytes(b"x")
         assert search_ffmpeg([r / "a"], max_depth=5) == "" and search_ffmpeg([r / "a"], max_depth=7)
+
+    # per-side adjustments: parse, move each edge, keep on the screen; the global sides and a table's nudge add up
+    assert parse_sides("") == [0, 0, 0, 0] and parse_sides("5") == [5, 5, 5, 5] and parse_sides("1, -2,3;4") == [1, -2, 3, 4]
+    try:
+        parse_sides("1,2")
+        raise AssertionError("two numbers were accepted")
+    except ValueError:
+        pass
+    assert adjust([100, 100, 200, 50], [10, 20, 30, 40], (1280, 720)) == [60, 90, 260, 90]
+    assert adjust([5, 5, 100, 100], [10, 0, 0, 10], (1280, 720)) == [0, 0, 105, 105]
+    ns = argparse.Namespace(adjust=[1, 2, 3, 4], grow=10, screen=(1280, 720))
+    assert global_sides(ns) == [11, 12, 13, 14]
+    assert new_rect({"base": [100, 100, 200, 50], "adj": [-11, -12, -13, -14]}, ns) == [100, 100, 200, 50]
+    assert new_rect({"base": None}, ns) is None
+    with tempfile.TemporaryDirectory() as td:
+        f = Path(td) / "adj.json"
+        save_table_adjust({"A": [1, 0, 0, 0], "B": [0, 0, 0, 0]}, f)
+        assert load_table_adjust(f) == {"A": [1, 0, 0, 0]}  # all-zero nudges are not kept
+        assert load_table_adjust(Path(td) / "none.json") == {}
+        # the base picture (no red) and the full one (red drawn on the base)
+        pv = Path(td) / "prev"
+        pv.mkdir()
+        preview(pv / "T.png", bytes([60]) * (fm.SAMPLE_W * fm.SAMPLE_H), None, [0, 0, 640, 360], (1280, 720))
+        bw, bh, bpx = read_png(pv / BASE_DIR / "T.png")
+        assert (bw, bh) == (640, 360) and bpx[0:3] == bytes((60, 60, 60))
+        assert read_png(pv / "T.png")[2][0:3] == bytes(RED)
+        render_full(pv, "T.png", [640, 0, 640, 360], (1280, 720))
+        fpx = read_png(pv / "T.png")[2]
+        assert fpx[0:3] == bytes((60, 60, 60)) and fpx[(10 * 640 + 320) * 3:(10 * 640 + 320) * 3 + 3] == bytes(RED)
+        assert render_full(pv, "missing.png", None, (1280, 720)) is None
 
     # the current settings: a DmdDevice.ini section by ROM, the global one, the screen's origin from VPinballX.ini
     with tempfile.TemporaryDirectory() as td:

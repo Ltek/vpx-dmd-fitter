@@ -19,7 +19,7 @@ FullDMD videos and images are all different: each draws its own dark box, in its
 
 - Looks at each table's `medias\(ScoreView) *` video or image, takes a few small frames with ffmpeg and keeps the darkest value of every pixel, so animated bits do not close the box.
 - Finds the largest dark rectangle of DMD shape and checks how many of its sides are closed by a frame (4 is a clear box). When a logo or score digits inside the box cut it, it finds the lit frame around them instead.
-- Puts the DMD over the whole box, scaled to your DMD screen (1280x720 by default). `--aspect 4` keeps a 4:1 DMD centered in the box instead; `--grow N` makes every DMD N pixels larger on each side.
+- Puts the DMD over the whole box, scaled to your DMD screen (1280x720 by default). `--aspect 4` keeps a 4:1 DMD centered in the box instead; `--adjust T,R,B,L` moves every DMD's edges (pixels, + out), and the page lets you nudge each table.
 - Writes it where the table reads it: `[Plugin.MediaLoop] ScoreView.DMD` in the table's own `.ini`, and the ScoreView entry of a PuP pack's `displays.pup`.
 - A table with no (ScoreView) media, or no clear box, is listed and left alone.
 
@@ -41,7 +41,9 @@ The ZIP holds one folder, `vpxfitter`. Copy it to the vPin (for example to `C:\v
 1. Check **Folders and options** (they are filled in by themselves; each says whether it was found).
 2. **Scan all tables.** Nothing is changed. Each table gets a row with its preview and positions.
 3. Look at **Need a look** first. Tick the tables whose red box is right; the clear ones are ticked already.
-4. **Apply ticked**, then **Launch** a table to see it in VPX 10.9. **Undo ticked** puts the old files back.
+4. Almost right? **Click the picture**: it opens large with − / + for each edge (Top, Right, Bottom, Left), and the red box moves as you change them. The nudge is saved for that table. To move every table's edges, use **Move every DMD's edges out by** under Folders and options.
+5. **Apply ticked** (or **Apply & launch** for one table) to see it in VPX 10.9. **Undo ticked** puts the old files back.
+6. **Download results (ZIP)** gives you the pictures and the report in one file, to share or upload for a review.
 
 The page stops the app a few minutes after you close it. **Update & restart** shows up at the top when there is a newer version.
 

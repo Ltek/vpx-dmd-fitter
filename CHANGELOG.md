@@ -1,5 +1,13 @@
 # Changelog
 
+## v2026.12.24.8
+
+- **Adjust each edge yourself, and see it at once.**
+  - **Move every DMD's edges out by** Top / Right / Bottom / Left (pixels; negative moves an edge in), for all tables (replaces Grow; `--adjust T,R,B,L` on the command line, `--grow` still adds to all four).
+  - **Nudge one table** the same way, under its picture, or **click the picture** to open it large with − / + buttons per edge (Shift+click: 5 px), Reset, Apply, and Apply & launch. The red box moves as you change a number; each table's nudge is saved (`dmd-fitter-adjust.json` next to the app) and used by Apply. VPX shows it after Apply, the next time the table starts.
+- **Download results (ZIP)** on the page: the pictures with the red DMD as it is now, and the report, in one file to upload for a review.
+- **The report (`dmd-fitter-report.csv`) is written into `dmd-fitter-preview`**, by the page's scan too (it wrote none before), with the fitted box, the adjustments and the new position. The pictures the page shows without the red box are in `dmd-fitter-preview\base`.
+
 ## v2026.12.24.7
 
 - **A page in the browser.** `run_fitter.bat` with no options opens it (the command line still works with options).

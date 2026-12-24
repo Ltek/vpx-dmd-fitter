@@ -44,6 +44,9 @@ class State:
         self.stop = threading.Event()
         self.restart = False
         self.update: dict[str, Any] | None = None
+        a.table_adjust = core.load_table_adjust()
+        if not getattr(a, "adjust", None):
+            a.adjust = [0, 0, 0, 0]
 
     # the settings the page shows and edits (filled in automatically)
     def settings(self) -> dict[str, Any]:
@@ -57,7 +60,7 @@ class State:
             "dmddevice": str(ddp) if ddp else a.dmddevice, "dmddevice_ok": bool(ddp),
             "origin": f"{org[0]},{org[1]}" if org else a.dmd_origin, "origin_ok": bool(org),
             "ffmpeg": ff or a.ffmpeg, "ffmpeg_ok": bool(ff),
-            "screen": f"{a.screen[0]}x{a.screen[1]}", "aspect": a.aspect or "", "grow": a.grow, "force": bool(a.force),
+            "screen": f"{a.screen[0]}x{a.screen[1]}", "aspect": a.aspect or "", "adjust": core.global_sides(a), "force": bool(a.force),
             "vpx_root": a.vpx_root,
         }
 
@@ -67,7 +70,7 @@ def _row_out(r: dict[str, Any]) -> dict[str, Any]:
     return {"table": r["table"], "media": r["media"], "popper": f(r.get("popper")), "popper_from": r.get("popper_from", ""),
             "vpx": f(r.get("vpx_now")), "vpx_from": r.get("vpx_from", ""), "new": f(r.get("new")), "method": (r.get("box") or {}).get("method", ""),
             "sides": (r.get("box") or {}).get("sides", ""), "do": bool(r.get("do")), "note": r.get("note", ""), "preview": r.get("preview", ""),
-            "can": bool(r.get("new"))}
+            "can": bool(r.get("new")), "base": r.get("base") or [], "adj": r.get("adj") or [0, 0, 0, 0]}
 
 
 def _apply_settings(st: State, body: dict[str, Any]) -> None:
@@ -87,8 +90,14 @@ def _apply_settings(st: State, body: dict[str, Any]) -> None:
     if "aspect" in body:
         v = str(body["aspect"]).strip()
         a.aspect = float(v) if v else None
-    if "grow" in body:
-        a.grow = int(body["grow"] or 0)
+    if "adjust" in body:
+        v = body["adjust"]
+        a.adjust = [int(x or 0) for x in v][:4] if isinstance(v, list) and len(v) == 4 else core.parse_sides(str(v))
+        a.grow = 0
+        with st.lock:
+            for r in st.rows:
+                if r.get("base"):
+                    r["new"] = core.new_rect(r, a)
     if "force" in body:
         a.force = bool(body["force"])
 
@@ -108,7 +117,10 @@ def _scan(st: State, only: list[str]) -> None:
             with st.lock:
                 st.job.update(n=n, total=total, table=name)
 
-        rows = core.plan(tables, a, ff, core.HERE / "dmd-fitter-preview", progress, dd, org)
+        prev = core.HERE / "dmd-fitter-preview"
+        rows = core.plan(tables, a, ff, prev, progress, dd, org)
+        for r in rows:
+            r["rendered"] = list(r["new"]) if r.get("new") else None
         with st.lock:
             if only:  # a partial scan replaces only its own tables
                 names = {r["table"] for r in rows}
@@ -117,12 +129,38 @@ def _scan(st: State, only: list[str]) -> None:
             else:
                 st.rows = rows
             st.job.update(error="", done_at=datetime.now().strftime("%H:%M:%S"))
+            all_rows = list(st.rows)
+        core.write_report(all_rows, prev / core.REPORT, a)
     except Exception as exc:  # noqa: BLE001 - shown on the page
         with st.lock:
             st.job["error"] = str(exc)
     finally:
         with st.lock:
             st.job["running"] = False
+
+
+def export_zip(st: State) -> tuple[str, bytes]:
+    """The preview folder as a ZIP for a review: every picture with its red DMD as it is now, and the report."""
+
+    import io
+    import zipfile
+
+    prev = core.HERE / "dmd-fitter-preview"
+    with st.lock:
+        rows = [dict(r) for r in st.rows]
+    for r in rows:
+        if r.get("preview") and r.get("rendered") != r.get("new"):
+            core.render_full(prev, r["preview"], r.get("new"), st.a.screen)
+    with st.lock:
+        for r in st.rows:
+            r["rendered"] = list(r["new"]) if r.get("new") else None
+    core.write_report(rows, prev / core.REPORT, st.a)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for f in sorted(prev.iterdir()) if prev.is_dir() else []:
+            if f.is_file():
+                z.write(f, f"dmd-fitter-preview/{f.name}")
+    return f"dmd-fitter-results-{datetime.now().strftime('%Y%m%d-%H%M')}.zip", buf.getvalue()
 
 
 def handle(st: State, path: str, body: dict[str, Any]) -> dict[str, Any]:
@@ -147,11 +185,28 @@ def handle(st: State, path: str, body: dict[str, Any]) -> dict[str, Any]:
         only = [str(x) for x in (body.get("only") or []) if str(x).strip()]
         threading.Thread(target=_scan, args=(st, only), daemon=True).start()
         return {"ok": True}
+    if path == "/api/nudge":
+        name = str(body.get("table") or "")
+        v = body.get("adj")
+        adj = [int(x or 0) for x in v][:4] if isinstance(v, list) and len(v) == 4 else [0, 0, 0, 0]
+        with st.lock:
+            row = next((r for r in st.rows if r["table"] == name), None)
+            if row is None or not row.get("base"):
+                raise ValueError("Scan that table first.")
+            row["adj"] = adj
+            row["new"] = core.new_rect(row, a)
+            a.table_adjust[name] = adj
+            if not any(adj):
+                a.table_adjust.pop(name, None)
+            core.save_table_adjust(a.table_adjust)
+            return {"row": _row_out(row)}
     if path in ("/api/apply", "/api/undo", "/api/launch"):
         names = [str(x) for x in (body.get("tables") or [])]
         if not names:
             raise ValueError("Tick at least one table first.")
         tables = Path(a.tables)
+        if path == "/api/launch" and body.get("apply_first"):
+            handle(st, "/api/apply", {"tables": names[:1]})
         if path == "/api/launch":
             folder = tables / names[0]
             if not folder.is_dir() or folder.parent != tables:
@@ -216,9 +271,26 @@ def make_handler(st: State, page: str) -> type[BaseHTTPRequestHandler]:
             if u.path == "/":
                 self._send(200, page.replace("__TOKEN__", st.token).encode("utf-8"), "text/html; charset=utf-8")
                 return
+            if u.path == "/api/export.zip":
+                from urllib.parse import parse_qs
+
+                if not secrets.compare_digest((parse_qs(u.query).get("t") or [""])[0], st.token):
+                    self._send(403, b"bad token", "text/plain")
+                    return
+                name, data = export_zip(st)
+                self.send_response(200)
+                self.send_header("Content-Type", "application/zip")
+                self.send_header("Content-Disposition", f'attachment; filename="{name}"')
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return
             if u.path.startswith("/preview/"):
                 name = unquote(u.path[len("/preview/"):])
-                f = prev_dir / name
+                sub = prev_dir
+                if name.startswith(core.BASE_DIR + "/"):
+                    sub, name = prev_dir / core.BASE_DIR, name[len(core.BASE_DIR) + 1:]
+                f = sub / name
                 if "/" in name or "\\" in name or ".." in name or not name.endswith(".png") or not f.is_file():
                     self._send(404, b"not found", "text/plain")
                     return
@@ -304,6 +376,15 @@ td.v{font-family:Consolas,monospace;font-size:12.5px;white-space:nowrap}.pill{di
 .pills button{border-radius:14px;padding:2px 12px;font-size:13px}.pills button.on{border-color:var(--accent);background:#14304f}
 #banner{margin:0 0 12px}#banner div{padding:8px 12px;border-radius:6px;border:1px solid var(--border);background:var(--card2)}
 progress{width:260px}
+.sides{display:flex;gap:10px;flex-wrap:wrap;color:var(--fg)}.sides input{width:64px}
+.pv{position:relative;width:320px;height:180px}.pv img{position:absolute;inset:0}.pv .red{position:absolute;border:2px solid #ff2a2a;box-sizing:border-box;pointer-events:none}
+.nudge{display:grid;grid-template-columns:auto auto;gap:3px 6px;font-size:12px;color:var(--muted);margin-top:6px}.nudge input{width:58px;padding:2px 4px}
+.nudge .ttl{grid-column:1/3;color:var(--fg)}.pv{cursor:zoom-in}
+#modal{position:fixed;inset:0;background:rgba(0,0,0,.75);display:none;z-index:20;align-items:center;justify-content:center}
+#modal .box{background:var(--card);border:1px solid var(--border);border-radius:10px;padding:14px 16px;max-width:96vw}
+#modal .pv.big{width:min(1280px,92vw);height:auto;aspect-ratio:16/9;cursor:default}#modal .pv.big img{width:100%;height:100%}
+#modal .ctl{display:grid;grid-template-columns:repeat(4,auto) 1fr;gap:6px 14px;align-items:center;margin-top:10px}
+#modal .side{display:flex;align-items:center;gap:4px}#modal .side input{width:64px}#modal .side button{padding:2px 9px}
 </style></head><body>
 <header><h1>VPX DMD Fitter</h1><span id="ver" class="small muted"></span><span id="upd" class="small"></span>
 <button id="upd-btn" style="display:none">Update &amp; restart</button></header>
@@ -316,7 +397,9 @@ progress{width:260px}
   <label>DMD screen's top-left on the desktop (X,Y) <input type="text" id="s-origin"><span id="ok-origin" class="small"></span></label>
   <label>ffmpeg <input type="text" id="s-ffmpeg"><span id="ok-ffmpeg" class="small"></span></label>
   <label>DMD screen size <input type="text" id="s-screen" placeholder="1280x720"></label>
-  <label>Make every DMD larger by (pixels on each side; negative: smaller) <input type="number" id="s-grow" value="0" step="1"></label>
+  <label>Move every DMD's edges out by (pixels; negative: in)
+   <span class="sides"><span>Top <input type="number" id="g-0" value="0"></span><span>Right <input type="number" id="g-1" value="0"></span>
+   <span>Bottom <input type="number" id="g-2" value="0"></span><span>Left <input type="number" id="g-3" value="0"></span></span></label>
  </div>
  <div class="row">
   <label class="ck"><input type="checkbox" id="s-keep4"> Keep the DMD 4:1, centered in the box (otherwise it fills the box)</label>
@@ -332,13 +415,68 @@ progress{width:260px}
   <span><i class="sw" style="border-color:#e60000"></i>the new DMD</span><span><i class="sw" style="border-color:#00c800"></i>dark box found</span><span><i class="sw" style="border-color:#ff8c00"></i>frame found</span></div>
  <div class="row pills" id="pills"></div>
  <div class="row"><button class="primary" id="apply">Apply ticked</button><button id="undo">Undo ticked</button>
-  <button id="tick-all">Tick all shown</button><button id="tick-none">Untick all</button><span id="ticked" class="small muted"></span></div>
+  <button id="tick-all">Tick all shown</button><button id="tick-none">Untick all</button><span id="ticked" class="small muted"></span>
+  <a id="dl" href="#" download><button type="button" title="The pictures (with the red DMD as it is now) and the report in one ZIP, to upload for a review">Download results (ZIP)</button></a></div>
+ <div class="small muted">Click a picture to open it large with the adjust buttons. Nudge a table's red box with Top / Right / Bottom / Left (pixels, + moves that edge out): the picture shows it at once; it is saved for that table and used by Apply. VPX shows it after Apply, the next time the table starts (Apply &amp; launch does both).</div>
  <table><thead><tr><th></th><th>Table</th><th>Preview</th><th>10.8 / Popper</th><th>VPX now</th><th>New</th><th></th></tr></thead><tbody id="rows"></tbody></table>
 </div>
 </main>
+<div id="modal"><div class="box"><div class="row" style="margin:0 0 8px"><strong id="m-title" style="flex:1"></strong><button id="m-close">Close</button></div>
+ <div class="pv big" id="m-pv"><img id="m-img" alt=""><div class="red"></div></div>
+ <div class="ctl" id="m-ctl"></div>
+ <div class="row small"><span style="color:#5b9bff">10.8 / Popper: <span id="m-pop"></span></span><span style="color:#cf7bff">VPX now: <span id="m-vpx"></span></span>
+  <span style="color:#ff6b6b">New: <span class="nw" id="m-new"></span></span><span class="muted">+ moves that edge out. Saved for this table as you change it.</span></div>
+ <div class="row"><button id="m-reset">Reset this table</button><button class="primary" id="m-al">Apply &amp; launch</button><button id="m-apply">Apply</button></div>
+</div></div>
 <script>
 const TOKEN = "__TOKEN__";
-let S = null, F = 'look', TICK = new Set(), SEEN = false;
+let S = null, F = 'look', TICK = new Set(), SEEN = false, GLOBAL = [0,0,0,0], GT = null, NT = {}, BYNAME = {};
+const SCREEN = () => (S && S.settings && S.settings.screen || '1280x720').split('x').map(Number);
+function rectOf(row) {
+  if (!row.base || row.base.length !== 4) return null;
+  const [W, H] = SCREEN(), a = row.adj || [0,0,0,0], g = GLOBAL, s = [0,1,2,3].map(i => (g[i] || 0) + (a[i] || 0));
+  const x0 = Math.max(0, row.base[0] - s[3]), y0 = Math.max(0, row.base[1] - s[0]);
+  const x1 = Math.min(W, row.base[0] + row.base[2] + s[1]), y1 = Math.min(H, row.base[1] + row.base[3] + s[2]);
+  return [x0, y0, Math.max(1, x1 - x0), Math.max(1, y1 - y0)];
+}
+function live(row) {
+  const r = rectOf(row), [W, H] = SCREEN();
+  document.querySelectorAll('.pv').forEach(pv => { if (pv.dataset.t !== row.table) return; const d = pv.querySelector('.red');
+    if (!r) { d.style.display = 'none'; return; }
+    Object.assign(d.style, {display:'', left:(r[0] / W * 100) + '%', top:(r[1] / H * 100) + '%', width:(r[2] / W * 100) + '%', height:(r[3] / H * 100) + '%'}); });
+  document.querySelectorAll('.nw').forEach(td => { if (td.dataset.t === row.table) td.textContent = r ? r.join(',') : '-'; });
+}
+function liveAll() { (S && S.rows || []).forEach(live); }
+let MT = null;
+function sendNudge(row) {
+  clearTimeout(NT[row.table]); NT[row.table] = setTimeout(() => guard(async () => { const r = await api('/api/nudge', {table:row.table, adj:row.adj}); Object.assign(row, r.row); live(row); syncInputs(row); }), 350);
+}
+function syncInputs(row) {
+  document.querySelectorAll('.nudge').forEach(box => { if (box.dataset.t === row.table) box.querySelectorAll('.nd').forEach(x => { if (document.activeElement !== x) x.value = row.adj[+x.dataset.i]; }); });
+  if (MT === row.table) $('m-ctl').querySelectorAll('input').forEach(x => { if (document.activeElement !== x) x.value = row.adj[+x.dataset.i]; });
+}
+function openModal(t) {
+  const row = BYNAME[t]; if (!row || !row.preview) return; MT = t;
+  $('m-title').textContent = t; $('m-pv').dataset.t = t; $('m-new').dataset.t = t;
+  $('m-img').src = '/preview/base/' + encodeURIComponent(row.preview) + '?t=' + encodeURIComponent(S.job.done_at || '');
+  $('m-pop').textContent = row.popper || '-'; $('m-vpx').textContent = row.vpx || '-';
+  const can = row.can;
+  $('m-ctl').innerHTML = can ? ['Top','Right','Bottom','Left'].map((l, i) => `<span class="side">${l} <button data-i="${i}" data-d="-1">−</button>
+    <input type="number" data-i="${i}" value="${row.adj[i]}"><button data-i="${i}" data-d="1">+</button></span>`).join('') + '<span class="small muted">Shift+click: 5 px</span>'
+    : '<span class="muted">No box was found for this table, so there is nothing to adjust.</span>';
+  const set = (i, v) => { row.adj[i] = v; live(row); syncInputs(row); sendNudge(row); };
+  $('m-ctl').querySelectorAll('button').forEach(b => b.onclick = e => set(+b.dataset.i, (row.adj[+b.dataset.i] || 0) + (+b.dataset.d) * (e.shiftKey ? 5 : 1)));
+  $('m-ctl').querySelectorAll('input').forEach(x => x.oninput = () => set(+x.dataset.i, parseInt(x.value || '0', 10)));
+  ['m-reset','m-al','m-apply'].forEach(id => $(id).disabled = !can);
+  $('modal').style.display = 'flex'; live(row);
+}
+function closeModal() { $('modal').style.display = 'none'; MT = null; }
+$('m-close').onclick = closeModal;
+$('modal').onclick = e => { if (e.target === $('modal')) closeModal(); };
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && MT) closeModal(); });
+$('m-reset').onclick = () => { const row = BYNAME[MT]; if (!row) return; row.adj = [0,0,0,0]; live(row); syncInputs(row); sendNudge(row); };
+$('m-apply').onclick = () => guard(async () => { const r = await api('/api/apply', {tables:[MT]}); banner(r.message, 'ok'); const t = MT; await refresh(); openModal(t); });
+$('m-al').onclick = () => guard(async () => { const r = await api('/api/launch', {tables:[MT], apply_first:true}); banner('Applied, then: ' + r.message, 'ok'); const t = MT; await refresh(); openModal(t); });
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 async function api(path, body) {
@@ -351,12 +489,12 @@ function banner(msg, kind) { $('banner').innerHTML = msg ? `<div class="${kind |
 async function guard(fn) { try { await fn(); } catch (e) { banner(e.message, 'err'); } }
 function settingsFromPage() {
   return {tables:$('s-tables').value, dmddevice:$('s-dmddevice').value, origin:$('s-origin').value, ffmpeg:$('s-ffmpeg').value,
-          screen:$('s-screen').value, grow:parseInt($('s-grow').value || '0', 10), aspect:$('s-keep4').checked ? '4' : '', force:$('s-force').checked};
+          screen:$('s-screen').value, adjust:[0,1,2,3].map(i => parseInt($('g-' + i).value || '0', 10)), aspect:$('s-keep4').checked ? '4' : '', force:$('s-force').checked};
 }
 function fillSettings(s) {
   const put = (id, v) => { if (document.activeElement !== $(id)) $(id).value = v ?? ''; };
   put('s-tables', s.tables); put('s-dmddevice', s.dmddevice); put('s-origin', s.origin); put('s-ffmpeg', s.ffmpeg); put('s-screen', s.screen);
-  put('s-grow', s.grow); $('s-keep4').checked = !!s.aspect; $('s-force').checked = !!s.force;
+  (s.adjust || [0,0,0,0]).forEach((v, i) => put('g-' + i, v)); $('s-keep4').checked = !!s.aspect; $('s-force').checked = !!s.force;
   const mark = (id, ok, good, bad) => $(id).innerHTML = ok ? `<span class="ok">\u2713 ${good}</span>` : `<span class="warn">${bad}</span>`;
   mark('ok-tables', s.tables_ok, 'found', 'not found'); mark('ok-dmddevice', s.dmddevice_ok, 'found', 'not found: the 10.8 / Popper positions are not shown');
   mark('ok-origin', s.origin_ok, 'from VPinballX.ini or entered', 'unknown: enter it, for example 4480,0'); mark('ok-ffmpeg', s.ffmpeg_ok, 'found', 'not found: enter the path to ffmpeg.exe');
@@ -366,6 +504,8 @@ function drawRows() {
   const rows = S.rows || []; $('res-card').style.display = rows.length ? '' : 'none';
   if (!rows.length) return;
   if (!SEEN) { rows.forEach(r => { if (r.do) TICK.add(r.table); }); SEEN = true; }
+  BYNAME = {}; rows.forEach(r => BYNAME[r.table] = r); GLOBAL = (S.settings.adjust || [0,0,0,0]).slice();
+  $('dl').href = '/api/export.zip?t=' + encodeURIComponent(TOKEN);
   const n = k => rows.filter(r => groups(r) === k).length;
   const P = [['look','Need a look',n('look')],['clear','Clear boxes',n('clear')],['applied','Applied',n('applied')],['same','Already right',n('same')],['none','No box',n('none')],['all','All',rows.length]];
   if (!P.some(([k,,c]) => k === F && (c || k === 'all'))) F = n('look') ? 'look' : 'clear';
@@ -376,11 +516,20 @@ function drawRows() {
     <td><input type="checkbox" class="tk" data-t="${esc(r.table)}" ${TICK.has(r.table) ? 'checked' : ''} ${r.can ? '' : 'disabled'}></td>
     <td><strong>${esc(r.table)}</strong><div class="small muted">${esc(r.media || 'no (ScoreView) media')}</div>
       <div class="small ${r.do ? 'ok' : r.can ? 'warn' : 'muted'}">${esc(r.note)}</div>${r.method ? `<span class="pill">${esc(r.method)}${r.method === 'dark' ? ', ' + r.sides + ' sides' : ''}</span>` : ''}</td>
-    <td>${r.preview ? `<img loading="lazy" src="/preview/${encodeURIComponent(r.preview)}?t=${encodeURIComponent(S.job.done_at || '')}" alt="">` : ''}</td>
+    <td>${r.preview ? `<div class="pv" data-t="${esc(r.table)}"><img loading="lazy" src="/preview/base/${encodeURIComponent(r.preview)}?t=${encodeURIComponent(S.job.done_at || '')}" alt=""><div class="red"></div></div>` : ''}
+      ${r.can ? `<div class="nudge" data-t="${esc(r.table)}"><span class="ttl">Nudge this table</span>${['Top','Right','Bottom','Left'].map((l, i) => `<span>${l} <input type="number" class="nd" data-i="${i}" value="${(r.adj || [0,0,0,0])[i]}"></span>`).join('')}</div>` : ''}</td>
     <td class="v" style="color:#5b9bff">${esc(r.popper || '-')}<div class="small muted">${esc(r.popper_from)}</div></td>
     <td class="v" style="color:#cf7bff">${esc(r.vpx || '-')}<div class="small muted">${esc(r.vpx_from)}</div></td>
-    <td class="v" style="color:#ff6b6b">${esc(r.new || '-')}</td>
-    <td><button class="ln" data-t="${esc(r.table)}" title="Start this table in VPX 10.9 (not through Popper)">Launch</button></td></tr>`).join('');
+    <td class="v nw" style="color:#ff6b6b" data-t="${esc(r.table)}">${esc(r.new || '-')}</td>
+    <td><button class="ln" data-t="${esc(r.table)}" title="Start this table in VPX 10.9 (not through Popper)">Launch</button>
+      ${r.can ? `<div style="margin-top:6px"><button class="al" data-t="${esc(r.table)}" title="Write this table's new position, then start it">Apply &amp; launch</button></div>` : ''}</td></tr>`).join('');
+  $('rows').querySelectorAll('.al').forEach(b => b.onclick = () => guard(async () => { const r = await api('/api/launch', {tables:[b.dataset.t], apply_first:true}); banner('Applied, then: ' + r.message, 'ok'); await refresh(); }));
+  $('rows').querySelectorAll('.nudge').forEach(box => box.querySelectorAll('.nd').forEach(inp => inp.oninput = () => {
+    const t = box.dataset.t, row = BYNAME[t]; if (!row) return;
+    row.adj = [...box.querySelectorAll('.nd')].map(x => parseInt(x.value || '0', 10)); live(row); syncInputs(row); sendNudge(row);
+  }));
+  $('rows').querySelectorAll('.pv').forEach(pv => pv.onclick = () => openModal(pv.dataset.t));
+  liveAll();
   $('rows').querySelectorAll('.tk').forEach(c => c.onchange = () => { c.checked ? TICK.add(c.dataset.t) : TICK.delete(c.dataset.t); count(); });
   $('rows').querySelectorAll('.ln').forEach(b => b.onclick = () => guard(async () => { const r = await api('/api/launch', {tables:[b.dataset.t]}); banner(r.message, 'ok'); }));
   count();
@@ -406,7 +555,8 @@ async function scan(only) {
 $('scan').onclick = () => guard(() => scan(''));
 $('scan-only').onclick = () => guard(() => { const o = $('only').value.trim(); if (!o) throw new Error('Type part of a table name first.'); return scan(o); });
 $('only').onkeydown = e => { if (e.key === 'Enter') $('scan-only').click(); };
-['s-tables','s-dmddevice','s-origin','s-ffmpeg','s-screen','s-grow'].forEach(id => $(id).onchange = () => guard(async () => { const r = await api('/api/settings', settingsFromPage()); fillSettings(r.settings); }));
+['s-tables','s-dmddevice','s-origin','s-ffmpeg','s-screen'].forEach(id => $(id).onchange = () => guard(async () => { const r = await api('/api/settings', settingsFromPage()); fillSettings(r.settings); }));
+[0,1,2,3].forEach(i => $('g-' + i).oninput = () => { GLOBAL = settingsFromPage().adjust; liveAll(); clearTimeout(GT); GT = setTimeout(() => guard(async () => { await api('/api/settings', settingsFromPage()); await refresh(); }), 500); });
 ['s-keep4','s-force'].forEach(id => $(id).onchange = () => guard(async () => { const r = await api('/api/settings', settingsFromPage()); fillSettings(r.settings); banner('Scan again to see the change.', ''); }));
 $('tick-all').onclick = () => { document.querySelectorAll('.tk:not(:disabled)').forEach(c => { c.checked = true; TICK.add(c.dataset.t); }); count(); };
 $('tick-none').onclick = () => { TICK.clear(); document.querySelectorAll('.tk').forEach(c => c.checked = false); count(); };
@@ -453,8 +603,8 @@ def self_test() -> None:
         st = State(a)
         s0 = handle(st, "/api/state", {})
         assert s0["version"] == VERSION and s0["settings"]["tables_ok"] and s0["settings"]["origin_ok"] and s0["rows"] == []
-        assert handle(st, "/api/settings", {"grow": 20, "aspect": "4", "force": True})["settings"]["grow"] == 20 and a.aspect == 4.0 and a.force
-        handle(st, "/api/settings", {"grow": 0, "aspect": "", "force": False})
+        assert handle(st, "/api/settings", {"adjust": "20", "aspect": "4", "force": True})["settings"]["adjust"] == [20] * 4 and a.aspect == 4.0 and a.force
+        handle(st, "/api/settings", {"adjust": [0, 0, 0, 0], "aspect": "", "force": False})
         # a scan in the background, with ffmpeg replaced by a picture with a framed dark box
         W, H = 320, 180
         g = bytearray([200]) * (W * H)
@@ -485,6 +635,39 @@ def self_test() -> None:
             assert b"ScoreView.DMD = 96,396,1088,288" in (t / "Cirqus Voltaire (Bally 1997)" / "C.ini").read_bytes()
             assert handle(st, "/api/state", {})["rows"][0]["note"] == "applied"
             assert "Put back 1" in handle(st, "/api/undo", {"tables": [r["table"]]})["message"]
+            # a nudge for one table, and the edges of all: the new position follows at once and is saved
+            core_file = core.HERE / core.ADJUST_FILE
+            had = core_file.read_bytes() if core_file.exists() else None
+            try:
+                rr = handle(st, "/api/nudge", {"table": r["table"], "adj": [4, 0, 0, -6]})["row"]
+                assert rr["new"] == "102,392,1082,292" and rr["adj"] == [4, 0, 0, -6], rr
+                assert core.load_table_adjust()[r["table"]] == [4, 0, 0, -6]
+                handle(st, "/api/settings", {"adjust": [1, 1, 1, 1]})
+                assert handle(st, "/api/state", {})["rows"][0]["new"] == "101,391,1084,294"
+                assert handle(st, "/api/state", {})["settings"]["adjust"] == [1, 1, 1, 1]
+                handle(st, "/api/settings", {"adjust": [0, 0, 0, 0]})
+                handle(st, "/api/nudge", {"table": r["table"], "adj": [0, 0, 0, 0]})
+                assert r["table"] not in core.load_table_adjust()
+                try:
+                    handle(st, "/api/nudge", {"table": "nothing", "adj": [1, 1, 1, 1]})
+                    raise AssertionError("a nudge for an unscanned table was accepted")
+                except ValueError:
+                    pass
+            finally:
+                if had is None:
+                    core_file.unlink(missing_ok=True)
+                else:
+                    core_file.write_bytes(had)
+            # the ZIP for a review: the full pictures and the report, not the base pictures
+            import io
+            import zipfile
+
+            name, data = export_zip(st)
+            zn = zipfile.ZipFile(io.BytesIO(data)).namelist()
+            assert name.endswith(".zip") and "dmd-fitter-preview/" + core.REPORT in zn and "dmd-fitter-preview/" + r["preview"] in zn, zn
+            assert not any("/base/" in n for n in zn), zn
+            rep_text = zipfile.ZipFile(io.BytesIO(data)).read("dmd-fitter-preview/" + core.REPORT).decode()
+            assert "adjust this table" in rep_text and r["table"] in rep_text
             assert b"19,394,1244,317" in (t / "Cirqus Voltaire (Bally 1997)" / "C.ini").read_bytes()
             try:
                 handle(st, "/api/launch", {"tables": ["../evil"]})
@@ -501,6 +684,15 @@ def self_test() -> None:
                 assert st.token in page and "__TOKEN__" not in page and "VPX DMD Fitter" in page
                 img = urllib.request.urlopen(f"http://127.0.0.1:{port}/preview/{urllib.request.quote(r['preview'])}").read()  # noqa: S310
                 assert img.startswith(b"\x89PNG")
+                img = urllib.request.urlopen(f"http://127.0.0.1:{port}/preview/base/{urllib.request.quote(r['preview'])}").read()  # noqa: S310
+                assert img.startswith(b"\x89PNG")
+                z = urllib.request.urlopen(f"http://127.0.0.1:{port}/api/export.zip?t={st.token}").read()  # noqa: S310
+                assert z[:2] == b"PK"
+                try:
+                    urllib.request.urlopen(f"http://127.0.0.1:{port}/api/export.zip?t=wrong")  # noqa: S310
+                    raise AssertionError("the export without the token was served")
+                except urllib.error.HTTPError as exc:
+                    assert exc.code == 403
                 for bad in ("/preview/..%2Fx.png", "/preview/nothere.png"):
                     try:
                         urllib.request.urlopen(f"http://127.0.0.1:{port}{bad}")  # noqa: S310
