@@ -303,13 +303,29 @@ def _draw_rect(px: bytearray, w: int, h: int, r: list[int] | None, screen: tuple
                     px[(y * w + x) * 3:(y * w + x) * 3 + 3] = bytes(col)
 
 
-def render_full(prev_dir: Path, name: str, rect: list[int] | None, screen: tuple[int, int]) -> Path | None:
-    """``<name>`` = ``base/<name>`` with the red DMD drawn on it (what is zipped for a review)."""
+def box_on_screen(box: dict[str, Any] | None, screen: tuple[int, int]) -> list[int] | None:
+    """The measured box (in the small sample's pixels) on the screen."""
+
+    if not box:
+        return None
+    iw, ih = box.get("image") or [fm.SAMPLE_W, fm.SAMPLE_H]
+    kx, ky = screen[0] / iw, screen[1] / ih
+    return [round(box["x"] * kx), round(box["y"] * ky), round(box["w"] * kx), round(box["h"] * ky)]
+
+
+def render_full(prev_dir: Path, name: str, rect: list[int] | None, screen: tuple[int, int], popper: list[int] | None = None,
+                vpx: list[int] | None = None, box: dict[str, Any] | None = None) -> Path | None:
+    """``<name>`` = the plain picture ``base/<name>`` with the box found (green / orange), the 10.8 / Popper position
+    (blue), VPX's now (purple) and the new DMD (red) drawn on it: what is zipped for a review."""
 
     base = prev_dir / BASE_DIR / name
     if not base.is_file():
         return None
     w, h, px = read_png(base)
+    if box:
+        _draw_rect(px, w, h, box_on_screen(box, screen), screen, GREEN if box.get("method", "dark") == "dark" else ORANGE, 2)
+    _draw_rect(px, w, h, popper, screen, BLUE, 2)
+    _draw_rect(px, w, h, vpx, screen, PURPLE, 2)
     _draw_rect(px, w, h, rect, screen, RED, 2)
     out = prev_dir / name
     write_png(out, w, h, bytes(px))
@@ -318,46 +334,21 @@ def render_full(prev_dir: Path, name: str, rect: list[int] | None, screen: tuple
 
 def preview(path: Path, gray: bytes, box: dict[str, Any] | None, rect: list[int] | None, screen: tuple[int, int],
             popper: list[int] | None = None, vpx: list[int] | None = None) -> None:
-    """The media (grey, twice the sample size) with the box (green: dark box, orange: frame), the 10.8 / Popper position
-    (blue) and the VPX 10.9 position now (purple): saved without the red DMD in ``base/``, and with it (``rect``) as
-    ``path``."""
+    """The media (grey, twice the sample size): saved plain in ``base/`` (the page draws the boxes on it, each one can
+    be hidden), and as ``path`` with the box found (green: dark box, orange: frame), the 10.8 / Popper position (blue),
+    VPX's now (purple) and the new DMD (red) drawn on it."""
 
-    sw, sh, k2 = fm.SAMPLE_W, fm.SAMPLE_H, PREVIEW_SCALE
-    w, h = sw * k2, sh * k2
+    sw, k2 = fm.SAMPLE_W, PREVIEW_SCALE
+    w, h = sw * k2, fm.SAMPLE_H * k2
     px = bytearray(w * h * 3)
     for y in range(h):
         row = gray[(y // k2) * sw:(y // k2 + 1) * sw]
         for x in range(w):
             v = row[x // k2]
             px[(y * w + x) * 3:(y * w + x) * 3 + 3] = bytes((v, v, v))
-
-    def frame(x0: int, y0: int, x1: int, y1: int, col: tuple[int, int, int]) -> None:
-        for x in range(max(x0, 0), min(x1, w)):
-            for y in (y0, y1 - 1):
-                if 0 <= y < h:
-                    px[(y * w + x) * 3:(y * w + x) * 3 + 3] = bytes(col)
-        for y in range(max(y0, 0), min(y1, h)):
-            for x in (x0, x1 - 1):
-                if 0 <= x < w:
-                    px[(y * w + x) * 3:(y * w + x) * 3 + 3] = bytes(col)
-
-    def on_screen(r: list[int] | None, col: tuple[int, int, int], thick: int = 1) -> None:
-        if not r:
-            return
-        k = w / screen[0]
-        for t in range(thick):
-            frame(int(r[0] * k) + t, int(r[1] * k) + t, int((r[0] + r[2]) * k) - t, int((r[1] + r[3]) * k) - t, col)
-
-    if box:
-        for t in range(2):
-            frame(box["x"] * k2 + t, box["y"] * k2 + t, (box["x"] + box["w"]) * k2 - t, (box["y"] + box["h"]) * k2 - t,
-                  GREEN if box.get("method", "dark") == "dark" else ORANGE)
-    on_screen(popper, BLUE, 2)
-    on_screen(vpx, PURPLE, 2)
     (path.parent / BASE_DIR).mkdir(parents=True, exist_ok=True)
     write_png(path.parent / BASE_DIR / path.name, w, h, bytes(px))
-    on_screen(rect, RED, 2)
-    write_png(path, w, h, bytes(px))
+    render_full(path.parent, path.name, rect, screen, popper, vpx, box)
 
 
 # --------------------------------------------------------------------------- adjustments
@@ -863,10 +854,14 @@ def self_test() -> None:
         # the base picture (no red) and the full one (red drawn on the base)
         pv = Path(td) / "prev"
         pv.mkdir()
-        preview(pv / "T.png", bytes([60]) * (fm.SAMPLE_W * fm.SAMPLE_H), None, [0, 0, 640, 360], (1280, 720))
+        preview(pv / "T.png", bytes([60]) * (fm.SAMPLE_W * fm.SAMPLE_H), {"x": 0, "y": 0, "w": 320, "h": 180, "image": [320, 180]}, [0, 0, 640, 360], (1280, 720),
+                popper=[640, 360, 640, 360])
+        assert box_on_screen({"x": 10, "y": 20, "w": 30, "h": 40, "image": [320, 180]}, (1280, 720)) == [40, 80, 120, 160]
         bw, bh, bpx = read_png(pv / BASE_DIR / "T.png")
         assert (bw, bh) == (640, 360) and bpx[0:3] == bytes((60, 60, 60))
         assert read_png(pv / "T.png")[2][0:3] == bytes(RED)
+        assert read_png(pv / BASE_DIR / "T.png")[2][(100 * 640 + 320) * 3:(100 * 640 + 320) * 3 + 3] == bytes((60, 60, 60))  # the plain picture has no boxes
+        assert BLUE in [tuple(read_png(pv / "T.png")[2][(y * 640 + 320) * 3:(y * 640 + 320) * 3 + 3]) for y in range(178, 184)]
         render_full(pv, "T.png", [640, 0, 640, 360], (1280, 720))
         fpx = read_png(pv / "T.png")[2]
         assert fpx[0:3] == bytes((60, 60, 60)) and fpx[(10 * 640 + 320) * 3:(10 * 640 + 320) * 3 + 3] == bytes(RED)

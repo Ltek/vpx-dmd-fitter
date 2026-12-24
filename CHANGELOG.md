@@ -1,5 +1,15 @@
 # Changelog
 
+## v2026.12.24.11
+
+- **Show or hide each box in the large picture:** the box found, 10.8 / Popper, VPX now, and the new DMD each have a checkbox. By default only the new DMD (red) shows, so its lines are easy to see; your choice is remembered. The small pictures in the list still show all of them.
+- **Better detection on dark pictures:**
+  - A dim grey frame on a dark picture is found, so the DMD no longer runs up into the dark area above it.
+  - A frame now wins over a larger dark area that is not closed (Predator: a dark strip above the framed box was taken before).
+  - On the same 168 media: 120 tables with a clear box (116 before); the known-good tables did not move.
+- The pictures in `dmd-fitter-preview\base` are now plain (the page draws every box on them); the ones zipped for a review still have every box drawn.
+- README: in PowerShell, start it as `.\run_fitter.bat`.
+
 ## v2026.12.24.10
 
 - **Fixed: the page did nothing in 2026.12.24.9** (the folders stayed empty and Scan did not react): its script stopped at start, because the new popup code ran before a helper it uses was defined. Every build now runs the page's script in a stand-in browser first (`tools/page-test.mjs`): it must start, fill in the settings and send a scan, or the build stops.

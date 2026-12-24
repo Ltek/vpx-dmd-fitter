@@ -49,7 +49,7 @@ The page stops the app a few minutes after you close it. **Update & restart** sh
 
 ### Command line
 
-The same, without the page (open a Command Prompt in the folder):
+The same, without the page. Open a Command Prompt in the folder (in **PowerShell**, Windows Terminal's default, type `.\run_fitter.bat` instead of `run_fitter.bat`):
 
 ```
 run_fitter.bat --only "Cirqus"            dry run for the tables whose folder name has "Cirqus"

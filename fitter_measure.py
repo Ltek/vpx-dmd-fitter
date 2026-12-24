@@ -124,6 +124,7 @@ def dark_box(gray: bytes, w: int = SAMPLE_W, h: int = SAMPLE_H, dark: int = DARK
 
 
 LIT = 90  # 0..255: a frame line is at least this bright
+DIM_LIT = 45  # a dim frame line on a dark picture
 
 
 def _runs(vals: list[bool]) -> list[tuple[int, int]]:
@@ -215,7 +216,7 @@ def measure(gray: bytes, w: int = SAMPLE_W, h: int = SAMPLE_H, method: str = "au
             db["method"] = "dark"
         return db
     if method == "frame":
-        return frame_box(gray, w, h, dark=dark)
+        return frame_box(gray, w, h, dark=dark) or frame_box(gray, w, h, lit=DIM_LIT, dark=dark)
     if method == "frame-lit":
         fb = frame_box(gray, w, h, lit=200, dark=dark, min_dark=0.0)
         if fb is not None:
@@ -226,19 +227,22 @@ def measure(gray: bytes, w: int = SAMPLE_W, h: int = SAMPLE_H, method: str = "au
         db["method"] = "dark"
         if db["sides"] >= 4:
             return db  # a clean dark box closed all round: the most exact answer
+    closed = db is not None and db["sides"] >= 3
     fb = frame_box(gray, w, h, dark=dark)
-    if fb is None:
-        if db is not None and db["sides"] >= 3:
-            return db
-        lit_fb = frame_box(gray, w, h, lit=200, dark=dark, min_dark=0.0)  # a white frame round a bright, moving inside (the video plays in it)
-        if lit_fb is not None:
-            lit_fb["method"] = "frame-lit"
-            return lit_fb
+    if fb is not None:
+        if closed and db["w"] * db["h"] > fb["w"] * fb["h"] * 1.05:
+            return db  # a closed dark box clearly bigger than the frame's inside: the frame is a smaller thing in the picture
+        return fb  # a logo, digits or a bright bit inside the box cut the dark box: the frame around it is the box
+    if closed:
         return db
-    if db is not None and db["w"] * db["h"] > fb["w"] * fb["h"] * 1.05:
-        return db  # a dark box clearly bigger than the frame's inside: the frame is a smaller thing in the picture
-    return fb  # a logo, digits or a bright bit inside the box cut the dark box: the frame around it is the box
-
+    dim = frame_box(gray, w, h, lit=DIM_LIT, dark=dark)  # a dim grey frame on a dark picture (the inside merges with the dark round it)
+    if dim is not None:
+        return dim
+    lit_fb = frame_box(gray, w, h, lit=200, dark=dark, min_dark=0.0)  # a white frame round a bright, moving inside (the video plays in it)
+    if lit_fb is not None:
+        lit_fb["method"] = "frame-lit"
+        return lit_fb
+    return db
 
 def grow(rect: list[int], px: int, screen: tuple[int, int]) -> list[int]:
     """``rect`` made ``px`` larger on every side (smaller when negative), kept on the screen."""
@@ -342,6 +346,15 @@ def self_test() -> None:
     assert m and m["method"] in ("frame", "frame-lit") and (m["x"], m["y"], m["w"], m["h"]) == (24, 99, 272, 72), m
     assert measure(it, method="dark") is None or measure(it, method="dark")["method"] == "dark"
     assert measure(picture(150, [(20, 95, 280, 80, 120), (24, 99, 272, 72, 0)]), method="frame-lit") is None  # no white frame
+
+    # a dim grey frame on a dark picture: the dark inside merges with the dark above it, the frame gives the box
+    dimp = picture(12, [(20, 95, 280, 80, 60), (23, 98, 274, 74, 5)])
+    m = measure(dimp)
+    assert m and m["method"] == "frame" and (m["x"], m["y"], m["w"], m["h"]) == (23, 98, 274, 74), m
+    # a lit frame wins over a bigger dark area that is not closed (Predator: a dark strip above the framed box)
+    pred = picture(60, [(0, 20, 320, 40, 8), (40, 110, 240, 60, 130), (43, 113, 234, 54, 0)])
+    m = measure(pred)
+    assert m and m["method"] == "frame" and (m["x"], m["y"], m["w"], m["h"]) == (43, 113, 234, 54), m
 
     # a double frame line (lit, dark gap, lit) still closes the dark box's sides
     m = measure(picture(200, [(18, 93, 284, 84, 0), (20, 95, 280, 80, 120), (24, 99, 272, 72, 0)]))
