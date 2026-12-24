@@ -25,7 +25,11 @@ FullDMD videos and images are all different: each draws its own dark box, in its
 
 ## Safe by default
 
-- **A dry run first.** You get a CSV report and one picture per table with the box (green: a dark box, orange: a frame) and the proposed DMD (red) drawn on the media.
+- **A dry run first.** You get a CSV report and one picture per table, with on the media:
+  - **blue**: the 10.8 / Popper position (from 10.8's `DmdDevice.ini`)
+  - **purple**: what VPX 10.9 uses now (the PuP pack's `displays.pup`, else `ScoreView.DMD` in the table's `.ini`)
+  - **red**: the new DMD
+  - **green / orange**: the box it found (a dark box / a frame)
 - `--apply` writes. Every file is backed up into the table's `vpxwiz-backup` folder first, and written as a new file so a hardlink to 10.8 is never edited.
 - `--undo` puts everything back.
 - Only clear boxes are applied: a dark box closed on at least 3 sides (`--min-sides`), or a frame. `--force` takes the rest, after you checked their previews.

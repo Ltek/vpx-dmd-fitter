@@ -159,6 +159,91 @@ def pup_displays(folder: Path) -> list[tuple[Path, list[int]]]:
     return out
 
 
+# --------------------------------------------------------------------------- the current settings (10.8 / Popper and VPX 10.9)
+
+def read_dmddevice(path: Path | None) -> dict[str, dict[str, int]]:
+    """``{section (lower case): {left, top, width, height}}`` of every ``virtualdmd`` position in a 10.8 DmdDevice.ini."""
+
+    out: dict[str, dict[str, int]] = {}
+    if path is None or not path.is_file():
+        return out
+    cur = ""
+    for ln in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        m = SECTION.match(ln)
+        if m:
+            cur = m.group("s").strip().casefold()
+            continue
+        m = re.match(r"\s*(?:virtualdmd\s+)?(left|top|width|height)\s*=\s*(-?\d+)\s*$", ln, re.I)
+        if m and cur:
+            out.setdefault(cur, {})[m.group(1).casefold()] = int(m.group(2))
+    return out
+
+
+def find_dmddevice(explicit: str, tables: Path) -> Path | None:
+    if explicit:
+        return Path(explicit) if Path(explicit).is_file() else None
+    vp = tables.parent.parent
+    for c in (vp / "VisualPinball" / "VPinMAME" / "DmdDevice.ini", vp / "Visual Pinball" / "VPinMAME" / "DmdDevice.ini",
+              Path(r"C:\vPinball\VisualPinball\VPinMAME\DmdDevice.ini"), Path(r"C:\Visual Pinball\VPinMAME\DmdDevice.ini")):
+        if c.is_file():
+            return c
+    return None
+
+
+def dmd_origin(explicit: str, tables: Path) -> tuple[int, int] | None:
+    """The DMD screen's top-left on the desktop: ``--dmd-origin X,Y``, else VPinballX.ini's ``ScoreViewDisplay = NAME [x, y]``."""
+
+    if explicit:
+        m = re.fullmatch(r"\s*(-?\d+)\s*,\s*(-?\d+)\s*", explicit)
+        return (int(m.group(1)), int(m.group(2))) if m else None
+    for ini in (tables.parent / "Settings" / "10.9" / "VPinballX.ini", Path(os.environ.get("APPDATA", "")) / "VPinballX" / "10.9" / "VPinballX.ini"):
+        try:
+            text = ini.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        m = re.search(r"^\s*ScoreViewDisplay\s*=.*\[\s*(-?\d+)\s*,\s*(-?\d+)\s*\]", text, re.M | re.I)
+        if m:
+            return int(m.group(1)), int(m.group(2))
+    return None
+
+
+def table_roms(folder: Path) -> list[str]:
+    """The ROM names a table may use: its PuP pack folder(s), then its ROM files and NVRAM (10.9 per-table folders)."""
+
+    names: list[str] = []
+    for sub, pat in (("pupvideos", "*/screens.pup"), ("pinmame/roms", "*.zip"), ("pinmame/nvram", "*.nv"), ("VPinMAME/roms", "*.zip")):
+        base = folder / sub
+        if base.is_dir():
+            for f in sorted(base.glob(pat)):
+                n = f.parent.name if pat.endswith("screens.pup") else f.stem
+                if n and n.casefold() not in {x.casefold() for x in names}:
+                    names.append(n)
+    return names
+
+
+def popper_rect(folder: Path, dd: dict[str, dict[str, int]], origin: tuple[int, int] | None) -> tuple[list[int] | None, str]:
+    """The DMD position 10.8 used when Popper started the table: its ROM's DmdDevice.ini section (else the global
+    ``[virtualdmd]``), on the DMD screen.  ``(rect or None, where it comes from)``."""
+
+    if not dd or origin is None:
+        return None, ""
+    glob_ = dd.get("virtualdmd", {})
+    for rom in table_roms(folder) + [folder.name]:
+        sec = dd.get(rom.casefold())
+        if sec and "left" in sec and "top" in sec:
+            w, h = sec.get("width") or glob_.get("width"), sec.get("height") or glob_.get("height")
+            if w and h:
+                return [sec["left"] - origin[0], sec["top"] - origin[1], w, h], f"[{rom}]"
+    if all(k in glob_ for k in ("left", "top", "width", "height")):
+        return [glob_["left"] - origin[0], glob_["top"] - origin[1], glob_["width"], glob_["height"]], "[virtualdmd]"
+    return None, ""
+
+
+def _rect(text: str) -> list[int] | None:
+    m = re.fullmatch(r"\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\s*", text or "")
+    return [int(m.group(i)) for i in range(1, 5)] if m else None
+
+
 # --------------------------------------------------------------------------- the picture
 
 def write_png(path: Path, w: int, h: int, rgb: bytes) -> None:
@@ -171,13 +256,23 @@ def write_png(path: Path, w: int, h: int, rgb: bytes) -> None:
                      + chunk(b"IDAT", zlib.compress(raw, 6)) + chunk(b"IEND", b""))
 
 
-def preview(path: Path, gray: bytes, box: dict[str, Any] | None, rect: list[int] | None, screen: tuple[int, int]) -> None:
-    """The grey sample with the dark box (green) and the proposed DMD (red) drawn on it."""
+PREVIEW_SCALE = 2
+BLUE, PURPLE, RED, GREEN, ORANGE = (40, 120, 255), (190, 60, 255), (230, 0, 0), (0, 200, 0), (255, 140, 0)
 
-    w, h = fm.SAMPLE_W, fm.SAMPLE_H
-    px = bytearray()
-    for v in gray:
-        px += bytes((v, v, v))
+
+def preview(path: Path, gray: bytes, box: dict[str, Any] | None, rect: list[int] | None, screen: tuple[int, int],
+            popper: list[int] | None = None, vpx: list[int] | None = None) -> None:
+    """The media (grey, twice the sample size) with the box (green: dark box, orange: frame), the 10.8 / Popper position
+    (blue), the VPX 10.9 position now (purple) and the proposed DMD (red) drawn on it."""
+
+    sw, sh, k2 = fm.SAMPLE_W, fm.SAMPLE_H, PREVIEW_SCALE
+    w, h = sw * k2, sh * k2
+    px = bytearray(w * h * 3)
+    for y in range(h):
+        row = gray[(y // k2) * sw:(y // k2 + 1) * sw]
+        for x in range(w):
+            v = row[x // k2]
+            px[(y * w + x) * 3:(y * w + x) * 3 + 3] = bytes((v, v, v))
 
     def frame(x0: int, y0: int, x1: int, y1: int, col: tuple[int, int, int]) -> None:
         for x in range(max(x0, 0), min(x1, w)):
@@ -189,17 +284,27 @@ def preview(path: Path, gray: bytes, box: dict[str, Any] | None, rect: list[int]
                 if 0 <= x < w:
                     px[(y * w + x) * 3:(y * w + x) * 3 + 3] = bytes(col)
 
-    if box:
-        frame(box["x"], box["y"], box["x"] + box["w"], box["y"] + box["h"], (0, 200, 0) if box.get("method", "dark") == "dark" else (255, 140, 0))
-    if rect:
+    def on_screen(r: list[int] | None, col: tuple[int, int, int], thick: int = 1) -> None:
+        if not r:
+            return
         k = w / screen[0]
-        frame(int(rect[0] * k), int(rect[1] * k), int((rect[0] + rect[2]) * k), int((rect[1] + rect[3]) * k), (230, 0, 0))
+        for t in range(thick):
+            frame(int(r[0] * k) + t, int(r[1] * k) + t, int((r[0] + r[2]) * k) - t, int((r[1] + r[3]) * k) - t, col)
+
+    if box:
+        for t in range(2):
+            frame(box["x"] * k2 + t, box["y"] * k2 + t, (box["x"] + box["w"]) * k2 - t, (box["y"] + box["h"]) * k2 - t,
+                  GREEN if box.get("method", "dark") == "dark" else ORANGE)
+    on_screen(popper, BLUE, 2)
+    on_screen(vpx, PURPLE, 2)
+    on_screen(rect, RED, 2)
     write_png(path, w, h, bytes(px))
 
 
 # --------------------------------------------------------------------------- plan
 
-def plan(tables: Path, a: argparse.Namespace, ffmpeg: str, prev_dir: Path | None, progress: Any = None) -> list[dict[str, Any]]:
+def plan(tables: Path, a: argparse.Namespace, ffmpeg: str, prev_dir: Path | None, progress: Any = None,
+         dd: dict[str, dict[str, int]] | None = None, origin: tuple[int, int] | None = None) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     folders = [p for p in sorted(tables.iterdir()) if p.is_dir() and (not a.only or any(o.casefold() in p.name.casefold() for o in a.only))]
     for n, folder in enumerate(folders, 1):
@@ -212,6 +317,10 @@ def plan(tables: Path, a: argparse.Namespace, ffmpeg: str, prev_dir: Path | None
         pups = pup_displays(folder)
         row["now_ini"] = ini[1] if ini else ""
         row["now_pup"] = ",".join(str(n) for n in pups[0][1]) if pups else ""
+        # what VPX 10.9 uses now: a PuP pack's displays.pup draws the DMD screen when there is one, else MediaLoop's line
+        row["vpx_now"] = pups[0][1] if pups else _rect(row["now_ini"])
+        row["vpx_from"] = "displays.pup" if pups else ("table .ini" if row["vpx_now"] else (row["now_ini"] or "not set"))
+        row["popper"], row["popper_from"] = popper_rect(folder, dd or {}, origin)
         if media is None:
             row["note"] = "no (ScoreView) media: left alone"
         else:
@@ -242,7 +351,8 @@ def plan(tables: Path, a: argparse.Namespace, ffmpeg: str, prev_dir: Path | None
                         row["note"] = f"box closed on only {box['sides']} side(s): check the preview; --force to apply"
                 if prev_dir is not None:
                     prev_dir.mkdir(parents=True, exist_ok=True)
-                    preview(prev_dir / (re.sub(r"[^\w.\- ]", "_", folder.name) + ".png"), gray, box, row["new"], a.screen)
+                    preview(prev_dir / (re.sub(r"[^\w.\- ]", "_", folder.name) + ".png"), gray, box, row["new"], a.screen,
+                            row["popper"], row["vpx_now"])
         rows.append(row)
     return rows
 
@@ -421,6 +531,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--min-sides", type=int, default=3, help="apply only boxes closed by a frame on at least this many sides (default 3)")
     ap.add_argument("--force", action="store_true", help="apply boxes with fewer closed sides too")
     ap.add_argument("--only", action="append", default=[], help="only tables whose folder name contains this (repeatable)")
+    ap.add_argument("--dmddevice", default="", help="10.8's DmdDevice.ini, for the Popper (10.8) position (default: found next to the VPX install)")
+    ap.add_argument("--dmd-origin", default="", help="the DMD screen's top-left on the desktop, X,Y (default: from VPinballX.ini's ScoreViewDisplay)")
     ap.add_argument("--ffmpeg", default="", help="path to ffmpeg (default: it is searched for: tools folder, PATH, the vPin's folders)")
     ap.add_argument("--launch", action="store_true", help="start the one table named by --only in VPX 10.9 (after --apply, to look at the result)")
     ap.add_argument("--list", action="store_true", help="list the table folders (those matching --only)")
@@ -466,27 +578,36 @@ def main(argv: list[str] | None = None) -> int:
         print("ffmpeg was not found anywhere. Put ffmpeg.exe in the tools folder next to this app, or give --ffmpeg <path>.", file=sys.stderr)
         return 3
     print(f"ffmpeg: {ffmpeg}", flush=True)
+    ddp = find_dmddevice(a.dmddevice, tables)
+    dd = read_dmddevice(ddp)
+    origin = dmd_origin(a.dmd_origin, tables)
+    print(f"10.8 / Popper positions: {ddp} ({len(dd)} sections)" if ddp else "10.8 / Popper positions: DmdDevice.ini not found (--dmddevice)", flush=True)
+    print(f"DMD screen top-left: {origin[0]},{origin[1]}" if origin else "DMD screen top-left: unknown (--dmd-origin X,Y), so the 10.8 positions are not shown", flush=True)
     prev = HERE / "dmd-fitter-preview"
 
     def progress(n: int, total: int, name: str) -> None:
         print(f"[{n}/{total}] {name[:70]}", flush=True)
 
-    rows = plan(tables, a, ffmpeg, prev, progress)
+    rows = plan(tables, a, ffmpeg, prev, progress, dd, origin)
     print(flush=True)
     todo = [r for r in rows if r["do"]]
+    def fmt(rr: list[int] | None) -> str:
+        return ",".join(str(n) for n in rr) if rr else "-"
+
+    print(f"{'table':40} {'10.8/Popper':19} {'VPX now':19}    {'new':19} note")
     for r in rows:
-        cur = r["now_pup"] or r["now_ini"] or "-"
-        new = ",".join(str(n) for n in r["new"]) if r["new"] else "-"
-        print(f"{r['table'][:44]:44} now {cur:20} {'->' if r['do'] else '  '} {new:20} {r['note']}")
+        print(f"{r['table'][:40]:40} {fmt(r['popper']):19} {fmt(r['vpx_now']):19} {'->' if r['do'] else '  '} {fmt(r['new']):19} {r['note']}")
     print(f"\n{len(todo)} table(s) would change, {len(rows) - len(todo)} left alone.")
     rep = HERE / "dmd-fitter-report.csv"
     with rep.open("w", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
-        w.writerow(["table", "media", "now (ini)", "now (displays.pup)", "method", "box sides", "new", "action", "note"])
+        w.writerow(["table", "media", "10.8 / Popper (DmdDevice.ini)", "10.8 from", "VPX 10.9 now", "VPX from", "now (ini)", "now (displays.pup)",
+                    "method", "box sides", "new", "action", "note"])
         for r in rows:
-            w.writerow([r["table"], r["media"], r["now_ini"], r["now_pup"], (r["box"] or {}).get("method", ""), r["box"]["sides"] if r["box"] else "",
-                        ",".join(map(str, r["new"])) if r["new"] else "", "apply" if r["do"] else "leave", r["note"]])
-    print(f"Report: {rep}\nPreview pictures (green: the dark box, orange: a frame, red: the DMD): {prev}")
+            w.writerow([r["table"], r["media"], fmt(r["popper"]) if r["popper"] else "", r["popper_from"], fmt(r["vpx_now"]) if r["vpx_now"] else "", r["vpx_from"],
+                        r["now_ini"], r["now_pup"], (r["box"] or {}).get("method", ""), r["box"]["sides"] if r["box"] else "",
+                        fmt(r["new"]) if r["new"] else "", "apply" if r["do"] else "leave", r["note"]])
+    print(f"Report: {rep}\nPreview pictures: {prev}\n  blue: 10.8 / Popper (DmdDevice.ini)   purple: VPX 10.9 now   red: the new DMD   green / orange: the box found (dark box / frame)")
     if not a.apply:
         print("Dry run: nothing was changed. Add --apply to write.")
         return 0
@@ -523,6 +644,30 @@ def self_test() -> None:
         deep.mkdir(parents=True)
         (deep / "ffmpeg.exe").write_bytes(b"x")
         assert search_ffmpeg([r / "a"], max_depth=5) == "" and search_ffmpeg([r / "a"], max_depth=7)
+
+    # the current settings: a DmdDevice.ini section by ROM, the global one, the screen's origin from VPinballX.ini
+    with tempfile.TemporaryDirectory() as td:
+        t = Path(td) / "vPinball"
+        tbl = t / "VPinballX" / "Tables"
+        cc = tbl / "Cactus Canyon (Bally 1998)"
+        (cc / "pinmame" / "roms").mkdir(parents=True)
+        (cc / "pinmame" / "roms" / "cc_13.zip").write_bytes(b"x")
+        other = tbl / "Original"
+        other.mkdir()
+        dd_path = t / "VisualPinball" / "VPinMAME" / "DmdDevice.ini"
+        dd_path.parent.mkdir(parents=True)
+        dd_path.write_text("[virtualdmd]\nenabled = true\nleft = 4625\ntop = 333\nwidth = 1008\nheight = 331\n\n[cc_13]\nvirtualdmd left = 4499\nvirtualdmd top = 314\n"
+                           "virtualdmd width = 985\nvirtualdmd height = 265\n", encoding="utf-8")
+        (tbl.parent / "Settings" / "10.9").mkdir(parents=True)
+        (tbl.parent / "Settings" / "10.9" / "VPinballX.ini").write_text("[ScoreView]\nScoreViewDisplay = HETECH [4480, 0]\n", encoding="utf-8")
+        assert find_dmddevice("", tbl) == dd_path
+        dd = read_dmddevice(dd_path)
+        org = dmd_origin("", tbl)
+        assert org == (4480, 0) and dmd_origin("10,20", tbl) == (10, 20)
+        assert table_roms(cc) == ["cc_13"]
+        assert popper_rect(cc, dd, org) == ([19, 314, 985, 265], "[cc_13]"), popper_rect(cc, dd, org)
+        assert popper_rect(other, dd, org) == ([145, 333, 1008, 331], "[virtualdmd]")
+        assert popper_rect(cc, dd, None) == (None, "")
 
     # launching: the command Popper's script would run, and the refusals
     with tempfile.TemporaryDirectory() as td:
@@ -577,6 +722,7 @@ def self_test() -> None:
             assert not rows["Plain"]["do"] and "no clear box" in rows["Plain"]["note"], rows["Plain"]
             assert not rows["NoMedia"]["do"] and "no (ScoreView) media" in rows["NoMedia"]["note"]
             assert (t / "prev" / "Framed.png").read_bytes().startswith(b"\x89PNG")
+            assert r1["vpx_now"] == [1, 2, 3, 4] and r1["vpx_from"] == "displays.pup", r1  # the PuP pack's position is the one VPX uses
             before = src.read_bytes()
             res = apply(list(rows.values()), "T1")
             assert len(res) == 2 and src.read_bytes() == before, res  # the hardlink partner is untouched

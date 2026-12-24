@@ -1,5 +1,13 @@
 # Changelog
 
+## v2026.12.24.6
+
+- **The current settings are shown, in the window, the report and the preview:**
+  - **10.8 / Popper** (blue): the position VPX 10.8 used when Popper started the table, from 10.8's `DmdDevice.ini` (the table's ROM section, else `[virtualdmd]`), on the DMD screen. The ROM comes from the table's PuP pack folder or its `pinmame\roms`. `DmdDevice.ini` is found next to the VPX install (`--dmddevice` to choose it), the DMD screen's top-left from `VPinballX.ini`'s `ScoreViewDisplay` (`--dmd-origin X,Y`).
+  - **VPX 10.9 now** (purple): the PuP pack's `displays.pup` when the table has one (that is the one VPX uses), else `ScoreView.DMD` in the table's `.ini`.
+  - The new DMD stays red, the box found green (dark box) or orange (frame).
+- Previews are twice as large (640 x 360).
+
 ## v2026.12.24.5
 
 From the first run on a real cabinet (175 tables):
