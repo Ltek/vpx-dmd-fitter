@@ -1,5 +1,15 @@
 # Changelog
 
+## v2026.12.24.7
+
+- **A page in the browser.** `run_fitter.bat` with no options opens it (the command line still works with options).
+  - **Folders and options** filled in by themselves, each marked found or not: the Tables folder, 10.8's `DmdDevice.ini`, the DMD screen's top-left, ffmpeg; the screen size, **Make every DMD larger by**, **Keep the DMD 4:1**, **Also tick tables that need a look**.
+  - **Scan all tables** (or only those with a name) in the background, with a progress bar. It changes nothing.
+  - **Tables**, one row each: the preview (blue 10.8 / Popper, purple VPX now, red new), the three positions, the method and why. Filters: Need a look, Clear boxes, Applied, Already right, No box. The clear ones start ticked.
+  - **Apply ticked**, **Undo ticked**, and **Launch** on every row (VPX 10.9, not through Popper).
+  - **Update & restart**: one button when a newer version is out; the page reloads by itself.
+- The page only listens on this PC (127.0.0.1) and every action carries the page's token. The app stops by itself a few minutes after the page is closed (never during a scan).
+
 ## v2026.12.24.6
 
 - **The current settings are shown, in the window, the report and the preview:**

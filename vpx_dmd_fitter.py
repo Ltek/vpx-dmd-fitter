@@ -257,6 +257,11 @@ def write_png(path: Path, w: int, h: int, rgb: bytes) -> None:
 
 
 PREVIEW_SCALE = 2
+
+
+def preview_name(table: str) -> str:
+    return re.sub(r"[^\w.\- ]", "_", table) + ".png"
+
 BLUE, PURPLE, RED, GREEN, ORANGE = (40, 120, 255), (190, 60, 255), (230, 0, 0), (0, 200, 0), (255, 140, 0)
 
 
@@ -351,7 +356,8 @@ def plan(tables: Path, a: argparse.Namespace, ffmpeg: str, prev_dir: Path | None
                         row["note"] = f"box closed on only {box['sides']} side(s): check the preview; --force to apply"
                 if prev_dir is not None:
                     prev_dir.mkdir(parents=True, exist_ok=True)
-                    preview(prev_dir / (re.sub(r"[^\w.\- ]", "_", folder.name) + ".png"), gray, box, row["new"], a.screen,
+                    row["preview"] = preview_name(folder.name)
+                    preview(prev_dir / row["preview"], gray, box, row["new"], a.screen,
                             row["popper"], row["vpx_now"])
         rows.append(row)
     return rows
@@ -493,6 +499,19 @@ def vpx_command(tables: Path, folder: Path, vpx_root: str = "") -> tuple[list[st
     return cmd + ["-LessCPUThreads", "-play", str(vpx)], root
 
 
+def launch_folder(tables: Path, folder: Path, vpx_root: str = "", popen: Any = None) -> str:
+    """Start the table in ``folder``; returns "" or why it did not start."""
+
+    res = vpx_command(tables, folder, vpx_root)
+    if isinstance(res, str):
+        return res
+    cmd, cwd = res
+    import subprocess
+
+    (popen or subprocess.Popen)(cmd, cwd=str(cwd))
+    return ""
+
+
 def launch(tables: Path, only: list[str], vpx_root: str = "", popen: Any = None) -> int:
     folders = table_folders(tables, only)
     if len(folders) != 1:
@@ -543,7 +562,16 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--update", action="store_true", help="download the newer version; run_fitter.bat installs it next start")
     ap.add_argument("--version", action="store_true")
     ap.add_argument("--self-test", action="store_true")
-    a = ap.parse_args(argv)
+    ap.add_argument("--ui", action="store_true", help="open the page in the browser (the default with no other option)")
+    ap.add_argument("--port", type=int, default=0, help="the page's port (default: a free one)")
+    ap.add_argument("--no-browser", action="store_true", help="with --ui: do not open the browser")
+    raw = list(sys.argv[1:] if argv is None else argv)
+    a = ap.parse_args(raw)
+    others = [x for x in raw if x.startswith("--") and x not in ("--ui", "--no-browser", "--port") and not x.startswith("--port=")]
+    if a.ui or not others:
+        import fitter_ui
+
+        return fitter_ui.serve(a)
     if a.self_test:
         self_test()
         return 0
@@ -622,6 +650,9 @@ def main(argv: list[str] | None = None) -> int:
 def self_test() -> None:
     fm.self_test()
     upd.self_test()
+    import fitter_ui
+
+    fitter_ui.self_test()
     # ini writing: replace a line, add to the section, add a section; line endings and comments kept
     assert set_ini_dmd(b"[Plugin.MediaLoop]\r\nScoreView.DMD = 1,2,3,4 ; x\r\n", [5, 6, 7, 8]) == b"[Plugin.MediaLoop]\r\nScoreView.DMD = 5,6,7,8 ; x\r\n"
     assert set_ini_dmd(b"[A]\nx=1\n[Plugin.MediaLoop]\nScoreView = x\n[B]\ny=2\n", [5, 6, 7, 8]) == b"[A]\nx=1\n[Plugin.MediaLoop]\nScoreView = x\nScoreView.DMD = 5,6,7,8\n[B]\ny=2\n"

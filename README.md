@@ -36,7 +36,18 @@ FullDMD videos and images are all different: each draws its own dark box, in its
 
 ## Use
 
-The ZIP holds one folder, `vpxfitter`. Copy it to the vPin (for example to `C:\vPinball\vpxfitter`) and open a Command Prompt in it:
+The ZIP holds one folder, `vpxfitter`. Copy it to the vPin (for example to `C:\vPinball\vpxfitter`) and double-click **`run_fitter.bat`**: a page opens in your browser.
+
+1. Check **Folders and options** (they are filled in by themselves; each says whether it was found).
+2. **Scan all tables.** Nothing is changed. Each table gets a row with its preview and positions.
+3. Look at **Need a look** first. Tick the tables whose red box is right; the clear ones are ticked already.
+4. **Apply ticked**, then **Launch** a table to see it in VPX 10.9. **Undo ticked** puts the old files back.
+
+The page stops the app a few minutes after you close it. **Update & restart** shows up at the top when there is a newer version.
+
+### Command line
+
+The same, without the page (open a Command Prompt in the folder):
 
 ```
 run_fitter.bat --only "Cirqus"            dry run for the tables whose folder name has "Cirqus"
@@ -57,7 +68,7 @@ By default it reads `C:\vPinball\VPinballX\Tables` (`--tables` to change) and a 
 
 ## Updates
 
-`run_fitter.bat --check-update` looks on GitHub; `--update` downloads the newest build and installs it the next time you start `run_fitter.bat` (the files it replaces are kept in `_previous\last`).
+The page shows **Update & restart** when GitHub has a newer version. From the command line: `run_fitter.bat --check-update`, and `--update` downloads it and installs it the next time you start `run_fitter.bat` (the files it replaces are kept in `_previous\last`).
 
 ## Status
 
