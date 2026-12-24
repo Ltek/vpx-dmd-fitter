@@ -10,3 +10,5 @@ dmd-fitter-preview/
 dmd-fitter-adjust.json
 build-page.js
 dmd-fitter-cache.json
+vpxfitter.log
+vpxfitter-update.log

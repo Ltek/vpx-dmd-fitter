@@ -9,7 +9,7 @@ cd "$(dirname "$0")/.."
 
 PYTHON_EMBED_URL="https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip"
 VERSION="$(python3 -c "import re;print(re.search(r'^VERSION = \"([^\"]+)\"', open('fitter_version.py').read(), re.M).group(1))")"
-FILES=(vpx_dmd_fitter.py fitter_ui.py fitter_measure.py fitter_selfupdate.py fitter_version.py run_fitter.bat README.md CHANGELOG.md LICENSE)
+FILES=(vpx_dmd_fitter.py fitter_ui.py fitter_measure.py fitter_selfupdate.py fitter_version.py run_fitter.bat run_fitter_console.bat README.md CHANGELOG.md LICENSE)
 
 for f in *.py; do
   case " ${FILES[*]} " in *" $f "*) ;; *) echo "$f is not in FILES: the ZIP would miss it" >&2; exit 1;; esac

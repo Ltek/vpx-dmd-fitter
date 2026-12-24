@@ -372,7 +372,8 @@ def _restart(port: int, version: str = "") -> None:
     """The VPX Migration Wizard's way: a helper in its own console window waits for this app and the window running
     run_fitter.bat to close, installs the staged update and starts run_fitter.bat again on the same port."""
 
-    console = os.getppid() if os.name == "nt" else 0  # the cmd.exe running run_fitter.bat
+    # the cmd.exe running run_fitter.bat, when the app has a window; without one (pythonw) that window is already gone
+    console = os.getppid() if os.name == "nt" and not core.HIDDEN else 0
     upd.launch_helper(upd.helper_script(core.HERE, os.getpid(), ["--ui", "--no-browser", "--port", str(port)], console, version))
 
 
@@ -442,7 +443,8 @@ input[type=color]{width:26px;height:20px;padding:0;border:1px solid var(--border
 </style></head><body>
 <header><div class="brand"><a href="https://github.com/Ltek" target="_blank" rel="noopener" title="LTek on GitHub"><img class="logo" alt="LTek" width="40" height="40" src="data:image/png;base64,__LOGO__"></a>
 <h1>VPX DMD Fitter</h1><span id="ver">v__VERSION__</span></div><span id="upd" class="small"></span>
-<button id="upd-btn" style="display:none">Update &amp; restart</button></header>
+<button id="upd-btn" style="display:none">Update &amp; restart</button>
+<button id="stop-btn" title="Stop the app (it also stops by itself a few minutes after you close this page)">Stop</button></header>
 <main>
 <div id="banner"></div>
 <div class="card"><h2>Folders and options</h2>
@@ -766,6 +768,11 @@ $('upd-btn').onclick = () => guard(async () => {
     try { const x = await fetch('/', {cache:'no-store'}); if (x.ok && down) { clearInterval(wait); location.reload(); } } catch (e) { down = true; }
     if (Date.now() - t0 > 90000) { clearInterval(wait); banner('The app did not come back within 90 seconds. Start run_fitter.bat yourself; if the update did not install, send vpxfitter-update.log from the app\'s folder.', 'err'); }
   }, 1500); }
+});
+$('stop-btn').onclick = () => guard(async () => {
+  if (!confirm('Stop VPX DMD Fitter? Start run_fitter.bat to use it again.')) return;
+  await api('/api/quit'); document.querySelectorAll('button').forEach(b => b.disabled = true);
+  banner('VPX DMD Fitter has stopped. You can close this page; start run_fitter.bat to use it again.', 'ok');
 });
 setInterval(() => api('/api/ping').catch(() => {}), 10000);
 api('/api/ping').catch(() => {});

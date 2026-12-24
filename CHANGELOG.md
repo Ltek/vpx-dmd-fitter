@@ -1,5 +1,10 @@
 # Changelog
 
+## v2026.12.24.19
+
+- **No command window**, like the VPX Migration Wizard: `run_fitter.bat` (no options) starts the app without a window, and the page in the browser is the app. **Stop** at the top of the page stops it (it also stops by itself a few minutes after the page is closed). What it prints goes to `vpxfitter.log` next to it; if the page cannot start, a message box says why.
+- `run_fitter_console.bat` runs it in a window instead, to troubleshoot. Command-line options (`--apply`, `--update`, ...) run in the window as before.
+
 ## v2026.12.24.18
 
 - **Flickering frames are found (Deadpool).** The box is measured on a few moments of the video. Dark insides are still found on the darkest of them (something moving through the box does not cut it), but frame lines are now found on the brightest: a neon frame that flickers was dark in one moment, so only the white letters inside it were left and taken as the frame. Because the measuring changed, the next Scan New measures every table once.

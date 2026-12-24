@@ -44,6 +44,36 @@ import fitter_selfupdate as upd
 from fitter_version import VERSION
 
 HERE = Path(__file__).resolve().parent
+LOG_FILE = "vpxfitter.log"  # what the app prints, when it runs without a window (pythonw)
+HIDDEN = False  # True when there is no console window (started with pythonw by run_fitter.bat)
+
+
+def _no_window_setup() -> None:
+    """pythonw has no console: what the app prints goes to vpxfitter.log next to it (the last run only, kept small)."""
+
+    global HIDDEN
+    if sys.stdout is not None and sys.stderr is not None:
+        return
+    HIDDEN = True
+    try:
+        f = open(HERE / LOG_FILE, "w", encoding="utf-8", buffering=1)  # noqa: SIM115 - open for the app's life
+    except OSError:
+        f = open(os.devnull, "w", encoding="utf-8")  # noqa: SIM115
+    sys.stdout = sys.stderr = f
+
+
+def message_box(text: str, title: str = "VPX DMD Fitter") -> None:
+    """A Windows message box (when there is no window to print to); prints elsewhere."""
+
+    if os.name == "nt":
+        try:
+            import ctypes
+
+            ctypes.windll.user32.MessageBoxW(None, text, title, 0x10)  # MB_ICONERROR
+            return
+        except Exception:  # noqa: BLE001
+            pass
+    print(text, file=sys.stderr)
 BACKUP_DIR = "vpxwiz-backup"  # the wizard's per-table backup folder: the same place, so a table has one
 LOG = "dmd-fitter.json"
 MEDIA_EXT = {".mp4", ".mkv", ".webm", ".avi", ".mov", ".mpg", ".mpeg", ".m4v", ".f4v", ".wmv", ".flv", ".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp"}
@@ -897,7 +927,15 @@ def main(argv: list[str] | None = None) -> int:
     if a.ui or not others:
         import fitter_ui
 
-        return fitter_ui.serve(a)
+        try:
+            return fitter_ui.serve(a)
+        except Exception as exc:  # noqa: BLE001 - without a window this is the only way to say so
+            import traceback
+
+            traceback.print_exc()
+            message_box(f"VPX DMD Fitter could not start its page:\n\n{exc}\n\nDetails are in {HERE / LOG_FILE}. "
+                        "run_fitter_console.bat shows them in a window.")
+            return 1
     if a.self_test:
         self_test()
         return 0
@@ -1164,4 +1202,5 @@ def self_test() -> None:
 
 
 if __name__ == "__main__":
+    _no_window_setup()
     sys.exit(main())
