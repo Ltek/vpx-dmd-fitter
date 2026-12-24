@@ -40,7 +40,12 @@ run_fitter.bat --only "Cirqus" --apply
 run_fitter.bat                            dry run for every table
 run_fitter.bat --apply                    every table with a clear box
 run_fitter.bat --undo
+run_fitter.bat --list                     the table folders (with --only, just the matches)
+run_fitter.bat --launch --only "Cirqus"   start that table in VPX 10.9 to look at it
+run_fitter.bat --only "Cirqus" --apply --launch    apply, then start it
 ```
+
+`--launch` starts the one table you name with VPX 10.9 the way Popper's launch script does (the Unified install's settings folder, `-LessCPUThreads`, `-play`). Popper itself does not start. It looks for VPX in the folder above `--tables` (`--vpx-root` to change).
 
 It needs **ffmpeg**: it finds `tools\ffmpeg.exe`, `PinUPSystem\Recordings\ffmpeg.exe` (PinUP Popper ships one), or one on `PATH`; or give `--ffmpeg <path>`.
 
