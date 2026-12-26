@@ -1,8 +1,8 @@
 <h1 align="center">VPX DMD Fitter</h1>
 
 <p align="center">
-  <strong>Put each table's DMD exactly in the dark box its own FullDMD video or image leaves for it</strong><br>
-  For VPX 10.9 vPins. A companion to the <a href="https://github.com/Ltek/vpx-migration-wizard">VPX Migration Wizard</a> and the <a href="https://github.com/Ltek/vpx-medialoop">MediaLoop</a> plugin.
+  <strong>Put each table's DMD exactly where it should go, automagically!  (manually tweak if wanted). Check all at once, or one-by-one and everything in between. Made for 10.9's native FE and Pinup Popper ... FullDMD videos and image. </strong><br>
+  A companion to the <a href="https://github.com/Ltek/vpx-migration-wizard">VPX Migration Wizard</a> and the <a href="https://github.com/Ltek/vpx-medialoop">MediaLoop</a> plugin.
 </p>
 
 <p align="center">
