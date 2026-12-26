@@ -1,5 +1,13 @@
 # Changelog
 
+## v2026.12.26.22
+
+- **The PuP pack's FullDMD media is measured.** When a table's PuP pack draws the DMD screen (its FullDMD screen, else its DMD screen, in `screens.pup`), that is what VPX 10.9 shows, so the fitter now measures the pack's own file (for example `TRON-NEON\PuPAlphas\TRON_FullDMD.png`) and not `medias\(ScoreView) *`. Before, a table like Tron Neon got a box measured on its Popper video, which VPX never shows. Tables without such a pack are measured as before. Those that have one are measured again by the next Scan New.
+- **Measure:** a table with both a PuP pack and a `medias` video can choose which one is measured (Automatic, PuP pack, medias folder). A pack that shows several files on the DMD screen also gets a **File** choice. The choice is kept for the table and measures it again at once. The table shows which media was measured.
+- **Show Scanned** next to Scan All: shows the tables measured before, as they were measured, without measuring anything, and how many are not measured yet.
+- **Edited** / **Not edited** and a text box above the table list narrow it (by table name or media); the counts follow them, and Tick all shown ticks only what is shown.
+- A table's row has **Apply** (just this table) next to **Launch**, instead of Apply & launch. The large picture keeps Apply & launch.
+
 ## v2026.12.24.21
 
 - **Fixed: Deadpool's neon frame was missed.** A small framed shape inside the box (the logo) was found first and stopped the search before the white frame round it was looked for. The frame searches for a grey or bright inside now all run, and the largest frame wins. Deadpool: 56,408,1172,268 (was 240,328,820,332), with Automatic and with "a white frame round a bright inside". Because the measuring changed, the next Scan New measures every table once.

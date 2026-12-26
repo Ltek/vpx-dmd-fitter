@@ -59,7 +59,7 @@ class State:
         self.token = secrets.token_urlsafe(24)
         self.lock = threading.Lock()
         self.rows: list[dict[str, Any]] = []
-        self.job: dict[str, Any] = {"running": False, "n": 0, "total": 0, "table": "", "error": "", "done_at": ""}
+        self.job: dict[str, Any] = {"running": False, "n": 0, "total": 0, "table": "", "error": "", "done_at": "", "shown_only": False, "unscanned": 0}
         self.last_ping = time.time()
         self.stop = threading.Event()
         self.restart = False
@@ -101,7 +101,9 @@ def _row_out(r: dict[str, Any]) -> dict[str, Any]:
             "vpx": f(r.get("vpx_now")), "vpx_from": r.get("vpx_from", ""), "new": f(r.get("new")), "method": (r.get("box") or {}).get("method", ""),
             "sides": (r.get("box") or {}).get("sides", ""), "do": bool(r.get("do")), "note": r.get("note", ""), "preview": r.get("preview", ""),
             "cached": bool(r.get("cached")), "applied_at": core.fmt_stamp(r.get("applied_at", "")), "applied_match": bool(r.get("applied_match")),
-            "edited": bool(any(r.get("adj") or []) or r.get("manual") or r.get("use") or (r.get("pick") or "auto") != "auto"),
+            "edited": bool(any(r.get("adj") or []) or r.get("manual") or r.get("use") or (r.get("pick") or "auto") != "auto" or r.get("source_pick")),
+            "source": r.get("source", ""), "source_auto": r.get("source_auto", ""), "source_pick": r.get("source_pick", ""),
+            "sources": r.get("sources") or [], "files": r.get("files") or [], "file": r.get("file", ""),
             "can": bool(r.get("new")), "base": r.get("base") or [], "adj": r.get("adj") or [0, 0, 0, 0],
             "manual": r.get("manual") or [], "pick": r.get("pick", "auto"), "use": r.get("use") or "",
             "popper_r": r.get("popper") or [], "vpx_r": r.get("vpx_now") or [], "box_r": core.box_on_screen(r.get("box"), st_screen()) or []}
@@ -139,12 +141,12 @@ def _apply_settings(st: State, body: dict[str, Any]) -> None:
         save_app_settings(st.app)
 
 
-def _scan(st: State, only: list[str], new: bool = False) -> None:
+def _scan(st: State, only: list[str], new: bool = False, cached_only: bool = False) -> None:
     a = st.a
     try:
         tables = Path(a.tables)
         ff = core.find_ffmpeg(a.ffmpeg, tables)
-        if not ff:
+        if not ff and not cached_only:
             raise OSError("ffmpeg was not found: put ffmpeg.exe in the app's tools folder, or enter its path.")
         dd = core.read_dmddevice(core.find_dmddevice(a.dmddevice, tables))
         org = core.dmd_origin(a.dmd_origin, tables)
@@ -155,7 +157,7 @@ def _scan(st: State, only: list[str], new: bool = False) -> None:
                 st.job.update(n=n, total=total, table=name)
 
         prev = core.HERE / "dmd-fitter-preview"
-        rows = core.plan(tables, a, ff, prev, progress, dd, org, use_cache=new)
+        rows = core.plan(tables, a, ff, prev, progress, dd, org, use_cache=new, cache_only=cached_only)
         for r in rows:
             r["rendered"] = list(r["new"]) if r.get("new") else None
         with st.lock:
@@ -165,7 +167,8 @@ def _scan(st: State, only: list[str], new: bool = False) -> None:
                 st.rows.sort(key=lambda r: r["table"].casefold())
             else:
                 st.rows = rows
-            st.job.update(error="", done_at=datetime.now().strftime("%H:%M:%S"))
+            st.job.update(error="", done_at=datetime.now().strftime("%H:%M:%S"), shown_only=cached_only,
+                          unscanned=int(getattr(a, "unscanned", 0) or 0) if cached_only else 0)
             all_rows = list(st.rows)
         core.write_report(all_rows, prev / core.REPORT, a)
     except Exception as exc:  # noqa: BLE001 - shown on the page
@@ -252,7 +255,7 @@ def handle(st: State, path: str, body: dict[str, Any]) -> dict[str, Any]:
                 raise ValueError("A scan is already running.")
             st.job.update(running=True, n=0, total=0, table="", error="")
         only = [str(x) for x in (body.get("only") or []) if str(x).strip()]
-        threading.Thread(target=_scan, args=(st, only, bool(body.get("new"))), daemon=True).start()
+        threading.Thread(target=_scan, args=(st, only, bool(body.get("new")), bool(body.get("cached_only"))), daemon=True).start()
         return {"ok": True}
     if path == "/api/export-save":
         # the ZIP written into the folder chosen under Folders and options (a browser always uses its own Downloads)
@@ -287,6 +290,12 @@ def handle(st: State, path: str, body: dict[str, Any]) -> dict[str, Any]:
             if ent["use"]:
                 ent["manual"], ent["adj"] = None, [0, 0, 0, 0]
         redetect = "method" in body and body["method"] in core.fm.METHODS and body["method"] != ent["method"]
+        if "source" in body or "file" in body:  # another FullDMD media to measure: detect that table again
+            src = body.get("source", ent["source"])
+            src = src if src in ("medias", "pup") else ""
+            fil = str(body.get("file", ent["file"]) or "") if src == "pup" else ""
+            if (src, fil) != (ent["source"], ent["file"]):
+                ent["source"], ent["file"], redetect = src, fil, True
         if "method" in body and body["method"] in core.fm.METHODS:
             ent["method"] = body["method"]
         if redetect:
@@ -535,20 +544,23 @@ input[type=color]{width:26px;height:20px;padding:0;border:1px solid var(--border
  </div>
  <div class="row"><button class="primary" id="scan-new" title="Measure only the tables that are new, or whose FullDMD video or picture changed, since the last scan. The others keep their last measurement (their positions now are read again).">Scan New</button>
   <button id="scan" title="Measure every table again">Scan All</button>
+  <button id="show-scanned" title="Show the tables already measured, as they were measured, without measuring anything">Show Scanned</button>
   <input type="text" id="only" placeholder="or only tables with this in their name" style="width:300px"><button id="scan-only">Scan these</button>
   <span id="prog"></span></div>
- <div class="small muted">A scan changes nothing: it measures each table's FullDMD media and shows what it would do. <strong>Scan New</strong> measures only new or changed tables (the first time, all of them); <strong>Scan All</strong> measures every table again. Tables this app fixed (still at the position it wrote) are under <em>Fixed</em>.</div>
+ <div class="small muted">A scan changes nothing: it measures each table's FullDMD media and shows what it would do. <strong>Scan New</strong> measures only new or changed tables (the first time, all of them); <strong>Scan All</strong> measures every table again; <strong>Show Scanned</strong> only shows the tables measured before, without measuring. Tables this app fixed (still at the position it wrote) are under <em>Fixed</em>.</div>
 </div>
 <div class="card" id="res-card" style="display:none"><h2>Tables</h2>
  <div class="legend small"><span><i class="sw" style="border-color:var(--c-popper)"></i>10.8 / Popper (DmdDevice.ini)</span><span><i class="sw" style="border-color:var(--c-vpx)"></i>VPX 10.9 now</span>
   <span><i class="sw" style="border-color:var(--c-new)"></i>the new DMD</span><span><i class="sw" style="border-color:var(--c-box)"></i>dark box found</span><span><i class="sw" style="border-color:var(--c-frame)"></i>frame found</span>
   <span class="muted">(colors: change them in a table's large picture)</span></div>
  <div class="row pills" id="pills"></div>
+ <div class="row pills" id="fpills"><button data-e="edited">Edited</button><button data-e="not">Not edited</button>
+  <input type="text" id="q" placeholder="Show only tables with this in their name or media" style="width:340px"></div>
  <div class="row"><button class="primary" id="apply">Apply ticked</button><button id="undo">Undo ticked</button>
   <button id="tick-all">Tick all shown</button><button id="tick-none">Untick all</button><span id="ticked" class="small muted"></span>
   <a id="dl" href="#" download><button type="button" title="The pictures (with the red DMD as it is now) and the report in one ZIP, to upload for a review">Download results (ZIP)</button></a>
   <button type="button" id="dl-ticked" title="Only the ticked tables, with what it takes to look into them (the grey samples, the pictures, their report rows and settings): small enough to send">Troubleshooting ZIP (ticked)</button></div>
- <div class="small muted">Click a picture to open it large with the adjust buttons. Nudge a table's red box with Top / Right / Bottom / Left (pixels, + moves that edge out): the picture shows it at once; it is saved for that table and used by Apply. VPX shows it after Apply, the next time the table starts (Apply &amp; launch does both).</div>
+ <div class="small muted">Click a picture to open it large with the adjust buttons. Nudge a table's red box with Top / Right / Bottom / Left (pixels, + moves that edge out): the picture shows it at once; it is saved for that table and used by Apply. VPX shows it after Apply, the next time the table starts (Launch starts it; in the large picture, Apply &amp; launch does both).</div>
  <table><thead><tr><th></th><th>Table</th><th>Preview</th><th>10.8 / Popper</th><th>VPX now</th><th>New</th><th></th></tr></thead><tbody id="rows"></tbody></table>
 </div>
 </main>
@@ -583,7 +595,7 @@ input[type=color]{width:26px;height:20px;padding:0;border:1px solid var(--border
 const TOKEN = "__TOKEN__";
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-let S = null, F = 'look', TICK = new Set(), SEEN = false, GLOBAL = [0,0,0,0], GT = null, NT = {}, BYNAME = {};
+let S = null, F = 'look', E = '', Q = '', TICK = new Set(), SEEN = false, GLOBAL = [0,0,0,0], GT = null, NT = {}, BYNAME = {};
 const SCREEN = () => (S && S.settings && S.settings.screen || '1280x720').split('x').map(Number);
 function rectOf(row) {
   const keep = row.use === 'vpx' ? row.vpx_r : row.use === 'popper' ? row.popper_r : null;
@@ -620,6 +632,22 @@ function sendNudge(row) {
     const body = {table:row.table, adj:row.adj}; if (!row.use) body.manual = (row.manual && row.manual.length === 4) ? row.manual : null;
     const r = await api('/api/table', body);
     Object.assign(row, r.row); live(row); syncInputs(row); if (MT === row.table) modalInfo(row); }), 350);
+}
+// which FullDMD media is measured: shown only when the table has a choice (medias and a PuP pack, or a pack with several files)
+function srcPick(r) {
+  const nm = {pup: 'PuP pack', medias: 'medias folder'}, out = [];
+  if ((r.sources || []).length > 1) out.push(`<label class="small">Measure <select class="srcsel" data-t="${esc(r.table)}">
+    <option value="" ${r.source_pick ? '' : 'selected'}>Automatic (${esc(nm[r.source_auto] || r.source_auto)}${r.source_auto === 'pup' ? ': it draws the DMD screen' : ''})</option>
+    ${r.sources.map(k => `<option value="${k}" ${r.source_pick === k ? 'selected' : ''}>${esc(nm[k] || k)}</option>`).join('')}</select></label>`);
+  if (r.source === 'pup' && (r.files || []).length > 1) out.push(`<label class="small">File <select class="srcsel file" data-t="${esc(r.table)}">
+    ${r.files.map(f => `<option value="${esc(f)}" ${r.file === f ? 'selected' : ''}>${esc(f)}</option>`).join('')}</select>
+    <span class="warn" title="The pack shows more than one file on the DMD screen; each can leave the DMD a different place">${r.files.length} files</span></label>`);
+  return out.length ? `<div class="row tight" style="margin:4px 0">${out.join(' ')}</div>` : '';
+}
+async function setSource(t, body) {
+  const row = BYNAME[t]; if (!row) return; banner('Measuring ' + t + ' on the media chosen ...');
+  await guard(async () => { const r = await api('/api/table', Object.assign({table:t}, body)); Object.assign(row, r.row); banner('');
+    S.job.done_at = String(Date.now()); drawRows(); if (MT === t) openModal(t); });
 }
 async function setUse(t, use) {
   const row = BYNAME[t]; if (!row) return;
@@ -765,17 +793,22 @@ function drawRows() {
   BYNAME = {}; rows.forEach(r => BYNAME[r.table] = r); GLOBAL = (S.settings.adjust || [0,0,0,0]).slice();
   $('dl').href = '/api/export.zip?t=' + encodeURIComponent(TOKEN);
   $('dl').onclick = e => { if (S.settings.save_dir) { e.preventDefault(); saveOrDownload(null); } };
-  const n = k => rows.filter(r => groups(r) === k).length;
-  const P = [['look','Need a look',n('look')],['clear','Clear boxes',n('clear')],['applied','Fixed',n('applied')],['same','Already right',n('same')],['none','No box',n('none')],['all','All',rows.length]];
+  const q = Q.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const textOk = r => q.every(w => (r.table + ' ' + (r.media || '')).toLowerCase().includes(w));
+  const base = rows.filter(r => textOk(r) && (!E || (E === 'edited') === !!r.edited));
+  $('fpills').querySelectorAll('button').forEach(b => { const k = b.dataset.e, c = rows.filter(r => textOk(r) && (k === 'edited') === !!r.edited).length;
+    b.textContent = (k === 'edited' ? 'Edited' : 'Not edited') + ` (${c})`; b.className = E === k ? 'on' : ''; });
+  const n = k => base.filter(r => groups(r) === k).length;
+  const P = [['look','Need a look',n('look')],['clear','Clear boxes',n('clear')],['applied','Fixed',n('applied')],['same','Already right',n('same')],['none','No box',n('none')],['all','All',base.length]];
   if (!P.some(([k,,c]) => k === F && (c || k === 'all'))) F = n('look') ? 'look' : 'clear';
   $('pills').innerHTML = P.filter(([k,,c]) => c || k === 'all').map(([k,l,c]) => `<button data-f="${k}" class="${F === k ? 'on' : ''}">${l} (${c})</button>`).join('');
   $('pills').querySelectorAll('button').forEach(b => b.onclick = () => { F = b.dataset.f; drawRows(); });
-  const shown = rows.filter(r => F === 'all' || groups(r) === F);
+  const shown = base.filter(r => F === 'all' || groups(r) === F);
   $('rows').innerHTML = shown.map(r => `<tr>
     <td><input type="checkbox" class="tk" data-t="${esc(r.table)}" ${TICK.has(r.table) ? 'checked' : ''} ${r.can ? '' : 'disabled'}></td>
     <td><div>${r.applied_at ? (r.applied_match ? `<span class="chip applied" title="This app wrote this table's position, and it is still that">\u2713 Applied ${esc(r.applied_at)}</span>`
         : `<span class="chip changed" title="This app wrote a position for this table on ${esc(r.applied_at)}, but it is different now">Applied ${esc(r.applied_at)}, changed since</span>`) : ''}${r.edited ? '<span class="chip edited" title="You nudged it, placed it by hand, chose a detection method or Use current setting">Edited</span>' : ''}</div>
-      <strong>${esc(r.table)}</strong><div class="small muted">${esc(r.media || 'no (ScoreView) media')}</div>
+      <strong>${esc(r.table)}</strong><div class="small muted">${esc(r.media || 'no FullDMD media (medias or a PuP pack)')}</div>${srcPick(r)}
       <div class="small ${r.do ? 'ok' : r.can ? 'warn' : 'muted'}">${esc(r.note)}</div>
       <div class="small usecur" data-t="${esc(r.table)}" style="margin:4px 0">Use current setting:
         <label class="ck small" style="display:inline-flex;gap:4px"><input type="checkbox" class="uc" data-u="vpx" ${r.use === 'vpx' ? 'checked' : ''} ${r.vpx_r && r.vpx_r.length ? '' : 'disabled'}> VPX</label>
@@ -786,13 +819,14 @@ function drawRows() {
     <td class="v" style="color:#cf7bff">${esc(r.vpx || '-')}<div class="small muted">${esc(r.vpx_from)}</div></td>
     <td class="v nw" style="color:#ff6b6b" data-t="${esc(r.table)}">${esc(r.new || '-')}</td>
     <td><button class="ln" data-t="${esc(r.table)}" title="Start this table in VPX 10.9 (not through Popper)">Launch</button>
-      ${r.can ? `<div style="margin-top:6px"><button class="al" data-t="${esc(r.table)}" title="Write this table's new position, then start it">Apply &amp; launch</button></div>` : ''}</td></tr>`).join('');
-  $('rows').querySelectorAll('.al').forEach(b => b.onclick = () => guard(async () => { const r = await api('/api/launch', {tables:[b.dataset.t], apply_first:true}); banner('Applied, then: ' + r.message, 'ok'); await refresh(); }));
+      ${r.can ? `<div style="margin-top:6px"><button class="ap" data-t="${esc(r.table)}" title="Write this table's new position (each file is backed up first); Launch starts the table">Apply</button></div>` : ''}</td></tr>`).join('');
+  $('rows').querySelectorAll('.ap').forEach(b => b.onclick = () => guard(async () => { const r = await api('/api/apply', {tables:[b.dataset.t]}); TICK.delete(b.dataset.t); banner(r.message, 'ok'); await refresh(); }));
   $('rows').querySelectorAll('.nudge').forEach(box => box.querySelectorAll('.nd').forEach(inp => inp.oninput = () => {
     const t = box.dataset.t, row = BYNAME[t]; if (!row) return;
     row.adj = [...box.querySelectorAll('.nd')].map(x => parseInt(x.value || '0', 10)); live(row); syncInputs(row); sendNudge(row);
   }));
   $('rows').querySelectorAll('.pv').forEach(pv => pv.onclick = () => openModal(pv.dataset.t));
+  $('rows').querySelectorAll('.srcsel').forEach(sel => sel.onchange = () => setSource(sel.dataset.t, sel.classList.contains('file') ? {file: sel.value} : {source: sel.value}));
   $('rows').querySelectorAll('.usecur .uc').forEach(c => c.onchange = () => setUse(c.closest('.usecur').dataset.t, c.checked ? c.dataset.u : ''));
   liveAll(); applyBright();
   $('rows').querySelectorAll('.tk').forEach(c => c.onchange = () => { c.checked ? TICK.add(c.dataset.t) : TICK.delete(c.dataset.t); count(); });
@@ -805,20 +839,24 @@ async function refresh() {
   S = await api('/api/state');
   $('ver').textContent = 'v' + S.version; fillSettings(S.settings);
   const j = S.job;
-  $('scan').disabled = $('scan-only').disabled = $('scan-new').disabled = j.running;
+  $('scan').disabled = $('scan-only').disabled = $('scan-new').disabled = $('show-scanned').disabled = j.running;
   $('prog').innerHTML = j.running ? `<progress max="${j.total || 1}" value="${j.n}"></progress> <span class="small">${j.n} of ${j.total || '?'}: ${esc(j.table)}</span>`
-    : j.error ? `<span class="err">${esc(j.error)}</span>` : j.done_at ? `<span class="small ok">\u2713 Scanned at ${esc(j.done_at)}</span>` : '';
+    : j.error ? `<span class="err">${esc(j.error)}</span>` : j.done_at && j.shown_only ? `<span class="small ok">\u2713 ${(S.rows || []).length} table(s) measured before${j.unscanned ? `; ${j.unscanned} not measured yet (Scan New measures them)` : ''}</span>`
+    : j.done_at ? `<span class="small ok">\u2713 Scanned at ${esc(j.done_at)}</span>` : '';
   drawRows();
   if (j.running && !polling) polling = setInterval(() => guard(refresh), 1000);
   if (!j.running && polling) { clearInterval(polling); polling = null; }
 }
-async function scan(only, isNew) {
+async function scan(only, isNew, cachedOnly) {
   SEEN = false; TICK = new Set();
-  await api('/api/scan', {settings: settingsFromPage(), only: only ? [only] : [], new: !!isNew}); banner('');
+  await api('/api/scan', {settings: settingsFromPage(), only: only ? [only] : [], new: !!isNew, cached_only: !!cachedOnly}); banner('');
   await refresh();
 }
 $('scan').onclick = () => guard(() => scan(''));
 $('scan-new').onclick = () => guard(() => scan('', true));
+$('show-scanned').onclick = () => guard(() => scan('', false, true));
+$('fpills').querySelectorAll('button').forEach(b => b.onclick = () => { E = E === b.dataset.e ? '' : b.dataset.e; drawRows(); });
+$('q').oninput = () => { Q = $('q').value; drawRows(); };
 $('scan-only').onclick = () => guard(() => { const o = $('only').value.trim(); if (!o) throw new Error('Type part of a table name first.'); return scan(o); });
 $('only').onkeydown = e => { if (e.key === 'Enter') $('scan-only').click(); };
 ['s-tables','s-dmddevice','s-origin','s-ffmpeg','s-screen','s-savedir'].forEach(id => $(id).onchange = () => guard(async () => { const r = await api('/api/settings', settingsFromPage()); fillSettings(r.settings); }));

@@ -152,6 +152,118 @@ def scoreview_media(folder: Path) -> Path | None:
     return None
 
 
+PUP_SCOREVIEW = (5, 1)  # VPX 10.9's PuP plugin draws the pack's FullDMD screen (5), else its DMD screen (1), on the ScoreView
+PUP_IDLE = {"", "off", "musiconly"}
+
+
+def _ci(parent: Path | None, name: str, want_dir: bool) -> Path | None:
+    """``parent/name`` whatever its case (Windows names, read on any system)."""
+
+    if parent is None or not name:
+        return None
+    try:
+        for c in parent.iterdir():
+            if c.name.casefold() == name.casefold() and (c.is_dir() if want_dir else c.is_file()):
+                return c
+    except OSError:
+        return None
+    return None
+
+
+def pup_screen_rows(pack: Path) -> dict[int, list[str]]:
+    """``{screen number: [ScreenNum, ScreenDes, PlayList, PlayFile, Loopit, Active, Priority, CustomPos]}`` from the
+    pack's ``screens.pup``."""
+
+    f = _ci(pack, "screens.pup", want_dir=False)
+    if f is None:
+        return {}
+    try:
+        text = f.read_text(encoding="utf-8-sig", errors="replace")
+    except OSError:
+        return {}
+    rows: dict[int, list[str]] = {}
+    for row in list(csv.reader(text.splitlines()))[1:]:
+        if row and row[0].strip().isdigit():
+            rows[int(row[0].strip())] = ([c.strip() for c in row] + [""] * 8)[:8]
+    return rows
+
+
+def _pup_root(rows: dict[int, list[str]], n: int) -> int:
+    """The screen a screen is drawn on: a screen placed on another one (CustomPos ``<screen>,x,y,w,h``) counts as that one."""
+
+    seen: set[int] = set()
+    while n in rows and n not in seen:
+        seen.add(n)
+        tok = rows[n][7].split(",", 1)[0].strip()
+        if not tok.isdigit() or int(tok) == n:
+            break
+        n = int(tok)
+    return n
+
+
+def pup_scoreview_media(folder: Path) -> list[dict[str, Any]]:
+    """The media a PuP pack of the table shows on the ScoreView (the DMD screen), from its ``screens.pup``: the
+    files of each active screen drawn on screen 5 (FullDMD), else 1 (DMD), the screen itself first.  Each
+    ``{path, label, screen}``; ``label`` is ``<pack>\\<playlist>\\<file>``.  Empty: no pack draws the ScoreView."""
+
+    out: list[dict[str, Any]] = []
+    pv = _ci(folder, "pupvideos", want_dir=True)
+    try:
+        packs = sorted((p for p in pv.iterdir() if p.is_dir()), key=lambda p: p.name.casefold()) if pv else []
+    except OSError:
+        packs = []
+    for pack in packs:
+        rows = pup_screen_rows(pack)
+        if not rows:
+            continue
+        for target in PUP_SCOREVIEW:
+            on = [n for n, r in rows.items() if r[5].casefold() not in PUP_IDLE and _pup_root(rows, n) == target]
+            for n in sorted(on, key=lambda n: (n != target, n)):
+                playlist, playfile = rows[n][2], rows[n][3]
+                d = _ci(pack, playlist, want_dir=True)
+                if d is None:
+                    continue
+                if playfile:
+                    f = _ci(d, playfile, want_dir=False)
+                    files = [f] if f is not None and f.suffix.casefold() in MEDIA_EXT else []
+                else:
+                    try:
+                        files = sorted((f for f in d.iterdir() if f.is_file() and f.suffix.casefold() in MEDIA_EXT), key=lambda p: p.name.casefold())
+                    except OSError:
+                        files = []
+                for f in files:
+                    if all(o["path"] != f for o in out):
+                        out.append({"path": f, "label": f"{pack.name}\\{d.name}\\{f.name}", "screen": n})
+            if out:
+                return out  # the FullDMD screen's media when it has some, else the DMD screen's
+    return out
+
+
+def choose_media(folder: Path, ts: dict[str, Any]) -> tuple[Path | None, dict[str, Any]]:
+    """The FullDMD media to measure, and what could be chosen instead.
+
+    Default: the PuP pack's media when a pack draws the ScoreView (VPX shows that, not the ``medias`` one), else
+    ``medias\\(ScoreView) *``.  The table's own choice (``source`` ``medias`` / ``pup``, and ``file`` for a pack with
+    several files) wins when it is there."""
+
+    med = scoreview_media(folder)
+    pup = pup_scoreview_media(folder)
+    sources = (["pup"] if pup else []) + (["medias"] if med else [])
+    auto = sources[0] if sources else ""
+    want = ts.get("source") or ""
+    src = want if want in sources else auto
+    info: dict[str, Any] = {"source": src, "auto": auto, "sources": sources, "files": [p["label"] for p in pup],
+                            "file": "", "label": ""}
+    if src == "pup":
+        hit = next((p for p in pup if p["label"] == ts.get("file")), pup[0])
+        info["file"], info["label"] = hit["label"], "PuP pack: " + hit["label"]
+        return hit["path"], info
+    if src == "medias" and med is not None:
+        info["label"] = "medias: " + med.name
+        return med, info
+    return None, info
+
+
 def ini_files(folder: Path) -> list[Path]:
     return [p for p in sorted(folder.glob("*.ini")) if p.is_file()]
 
@@ -424,14 +536,17 @@ def _table_entry(v: Any) -> dict[str, Any]:
     (a plain ``[t, r, b, l]`` list is the older form)."""
 
     if isinstance(v, list) and len(v) == 4:
-        return {"adj": [int(x) for x in v], "manual": None, "method": "auto", "use": ""}
+        return {"adj": [int(x) for x in v], "manual": None, "method": "auto", "use": "", "source": "", "file": ""}
     if not isinstance(v, dict):
-        return {"adj": [0, 0, 0, 0], "manual": None, "method": "auto", "use": ""}
+        return {"adj": [0, 0, 0, 0], "manual": None, "method": "auto", "use": "", "source": "", "file": ""}
     adj = v.get("adj") if isinstance(v.get("adj"), list) and len(v["adj"]) == 4 else [0, 0, 0, 0]
     man = v.get("manual") if isinstance(v.get("manual"), list) and len(v["manual"]) == 4 else None
     meth = v.get("method") if v.get("method") in fm.METHODS else "auto"
     use = v.get("use") if v.get("use") in ("vpx", "popper") else ""
-    return {"adj": [int(x) for x in adj], "manual": [int(x) for x in man] if man else None, "method": meth, "use": use}
+    src = v.get("source") if v.get("source") in ("medias", "pup") else ""  # which FullDMD media to measure ("": automatic)
+    fil = str(v.get("file") or "") if src == "pup" else ""  # the pack's file, when it has several
+    return {"adj": [int(x) for x in adj], "manual": [int(x) for x in man] if man else None, "method": meth, "use": use,
+            "source": src, "file": fil}
 
 
 def load_table_settings(path: Path | None = None) -> dict[str, dict[str, Any]]:
@@ -448,7 +563,7 @@ def save_table_settings(data: dict[str, dict[str, Any]], path: Path | None = Non
     keep = {}
     for k, v in sorted(data.items()):
         e = _table_entry(v)
-        if any(e["adj"]) or e["manual"] or e["method"] != "auto" or e["use"]:
+        if any(e["adj"]) or e["manual"] or e["method"] != "auto" or e["use"] or e["source"]:
             keep[k] = e
     p.write_text(json.dumps(keep, indent=1), encoding="utf-8")
 
@@ -606,10 +721,16 @@ def settle(row: dict[str, Any], a: argparse.Namespace) -> None:
 
 def plan(tables: Path, a: argparse.Namespace, ffmpeg: str, prev_dir: Path | None, progress: Any = None,
          dd: dict[str, dict[str, int]] | None = None, origin: tuple[int, int] | None = None, names: list[str] | None = None,
-         use_cache: bool = False) -> list[dict[str, Any]]:
+         use_cache: bool = False, cache_only: bool = False) -> list[dict[str, Any]]:
     """Measure the tables.  ``use_cache`` ("Scan New"): a table whose media and way of measuring did not change since
     it was last measured keeps that measurement (no ffmpeg); every other value (VPX now, 10.8, the new position) is
-    read again.  Every measurement is remembered in ``dmd-fitter-cache.json`` next to the app."""
+    read again.  Every measurement is remembered in ``dmd-fitter-cache.json`` next to the app.
+
+    ``cache_only`` ("Show Scanned"): measures nothing; only the tables with a measurement (or fixed by this app and
+    unchanged) are returned, and tables without media.  ``a.unscanned`` gets the number of the others."""
+
+    use_cache = use_cache or cache_only
+    unscanned = 0
 
     rows: list[dict[str, Any]] = []
     cache_path = getattr(a, "cache_path", None)
@@ -624,10 +745,12 @@ def plan(tables: Path, a: argparse.Namespace, ffmpeg: str, prev_dir: Path | None
     for n, folder in enumerate(folders, 1):
         if progress is not None:
             progress(n, len(folders), folder.name)
-        media = scoreview_media(folder)
         ts = _table_entry(tset.get(folder.name))
-        row: dict[str, Any] = {"adj": list(ts["adj"]), "manual": ts["manual"], "pick": ts["method"], "use": ts["use"], "table": folder.name, "folder": str(folder), "media": media.name if media else "", "box": None, "new": None,
-                               "do": False, "note": "", "now_ini": "", "now_pup": ""}
+        media, src = choose_media(folder, ts)
+        row: dict[str, Any] = {"adj": list(ts["adj"]), "manual": ts["manual"], "pick": ts["method"], "use": ts["use"], "table": folder.name, "folder": str(folder),
+                               "media": src["label"], "media_path": str(media) if media else "", "source": src["source"], "source_auto": src["auto"],
+                               "source_pick": ts["source"], "sources": src["sources"], "files": src["files"], "file": src["file"],
+                               "box": None, "new": None, "do": False, "note": "", "now_ini": "", "now_pup": ""}
         ini = read_ini_dmd(folder)
         pups = pup_displays(folder)
         row["now_ini"] = ini[1] if ini else ""
@@ -656,6 +779,9 @@ def plan(tables: Path, a: argparse.Namespace, ffmpeg: str, prev_dir: Path | None
             if hit and hit.get("sig") == sig and hit.get("key") == key and (pv is None or pv.is_file()):
                 measured, box, gray = True, hit.get("box"), None  # the media and the way it is measured did not change
                 row["cached"] = True
+            elif cache_only:
+                unscanned += 1  # not measured yet, or its media changed: "Show Scanned" leaves it out
+                continue
             else:
                 got = fm.grab_gray(ffmpeg, str(media), keep_max=True) if ffmpeg else None
                 gray, gmax = (got if isinstance(got, tuple) else (got, None))
@@ -709,8 +835,9 @@ def plan(tables: Path, a: argparse.Namespace, ffmpeg: str, prev_dir: Path | None
             if row.get("new") == list(row["vpx_now"]):
                 row["do"], row["note"] = False, "fixed earlier (applied by this app" + (f", {fmt_stamp(row['applied_at'])})" if row["applied_at"] else ")")
         rows.append(row)
-    if cache_dirty_ok:
+    if cache_dirty_ok and not cache_only:
         save_cache(cache, cache_path)
+    a.unscanned = unscanned
     return rows
 
 
@@ -795,7 +922,7 @@ def apply(rows: list[dict[str, Any]], stamp: str) -> list[str]:
             dest = bak / (p.parent.name + "__" + p.name if where == "displays.pup" else p.name)
             shutil.copy2(p, dest)
             write_new(p, fn(p.read_bytes(), r["new"]))
-            med = scoreview_media(folder)
+            med = Path(r["media_path"]) if r.get("media_path") else scoreview_media(folder)  # the media it was measured on
             log.append({"file": str(p), "backup": str(dest), "where": where, "after": r["new"], "at": stamp,
                         "media": media_signature(med) if med else None})
             done.append(f"{r['table']}: {where} -> {r['new']}")
@@ -1196,6 +1323,61 @@ def self_test() -> None:
             assert vpx_ok and not [c for c in calls if "Framed" in c], (calls, r5["Framed"])
             assert all("media" in e for e in json.loads((f1 / BACKUP_DIR / LOG).read_text()) if e.get("at") == lg[-1]["at"])
             assert len(undo(t, [])) >= 2 and b"19,314,985,265" in (f1 / "Framed.ini").read_bytes() and (f1 / "pupvideos" / "rom" / "displays.pup").read_bytes() == pup
+
+        # the PuP pack's FullDMD media (screens.pup) is the default when a pack draws the ScoreView; the table can choose
+        with tempfile.TemporaryDirectory() as td:
+            t = Path(td)
+            f = t / "TRON_NEON-3.0"
+            (f / "medias").mkdir(parents=True)
+            (f / "medias" / "(ScoreView) TRON_NEON-3.0.mp4").write_bytes(b"x")
+            pk = f / "pupvideos" / "TRON-NEON"
+            (pk / "PuPAlphas").mkdir(parents=True)
+            (pk / "PuPAlphas" / "TRON_FullDMD.png").write_bytes(b"x")
+            (pk / "Attract").mkdir()
+            (pk / "screens.pup").write_text(
+                "ScreenNum,ScreenDes,PlayList,PlayFile,Loopit,Active,Priority,CustomPos\n"
+                "1,DMD,,,0,Off,0,\n"
+                "2,BackGlass,Attract,,1,Show,0,\n"
+                "5,FullDMD,PuPAlphas,TRON_FullDMD.png,1,ForcePopBack,0,\n"
+                '3,Topper - FullDMD center,Attract,,1,Off,0,"5,5.1,32.7,90.9,36.8"\n', encoding="utf-8")
+            m, info = choose_media(f, _table_entry(None))
+            assert m is not None and m.name == "TRON_FullDMD.png" and info["source"] == "pup" and info["sources"] == ["pup", "medias"], info
+            assert info["label"] == "PuP pack: TRON-NEON\\PuPAlphas\\TRON_FullDMD.png", info
+            m, info = choose_media(f, _table_entry({"source": "medias"}))
+            assert m is not None and m.name == "(ScoreView) TRON_NEON-3.0.mp4" and info["source"] == "medias" and info["auto"] == "pup", info
+            # a playlist with no file named: every file of the folder, the first by default, another one when chosen
+            (pk / "screens.pup").write_text("ScreenNum,ScreenDes,PlayList,PlayFile,Loopit,Active,Priority,CustomPos\n"
+                                            "5,FullDMD,PuPAlphas,,1,ForceBack,0,\n", encoding="utf-8")
+            (pk / "PuPAlphas" / "B.mp4").write_bytes(b"x")
+            (pk / "PuPAlphas" / "notes.txt").write_bytes(b"x")
+            m, info = choose_media(f, _table_entry(None))
+            assert m is not None and m.name == "B.mp4" and len(info["files"]) == 2, info
+            m, info = choose_media(f, _table_entry({"source": "pup", "file": "TRON-NEON\\PuPAlphas\\TRON_FullDMD.png"}))
+            assert m is not None and m.name == "TRON_FullDMD.png", info
+            # a pack whose FullDMD and DMD screens are off: the medias one, as before
+            (pk / "screens.pup").write_text("ScreenNum,ScreenDes,PlayList,PlayFile,Loopit,Active,Priority,CustomPos\n"
+                                            "5,FullDMD,PuPAlphas,,1,Off,0,\n1,DMD,PuPAlphas,,1,,0,\n", encoding="utf-8")
+            m, info = choose_media(f, _table_entry({"source": "pup"}))
+            assert m is not None and m.name.startswith("(ScoreView)") and info["sources"] == ["medias"], info
+            assert _table_entry({"source": "bad", "file": "x"})["source"] == "" and _table_entry({"source": "medias", "file": "x"})["file"] == ""
+
+        # "Show Scanned": nothing is measured; only the tables measured before are shown
+        calls.clear()
+        fm.grab_gray = lambda ffmpeg, media, **k: (calls.append(media), pic)[1]  # type: ignore[assignment]
+        with tempfile.TemporaryDirectory() as td:
+            t = Path(td)
+            for nm in ("Measured", "NotYet"):
+                (t / nm / "medias").mkdir(parents=True)
+                (t / nm / "medias" / f"(ScoreView) {nm}.mp4").write_bytes(b"x")
+            (t / "NoMedia").mkdir()
+            a = argparse.Namespace(only=[], screen=(1280, 720), aspect=None, fill=False, grow=0, min_sides=3, force=False, cache_path=t / "cache.json",
+                                   table_settings={})
+            pv = Path(td + "-prev")
+            plan(t, a, "ffmpeg", pv, names=["Measured"])
+            calls.clear()
+            shown = {r["table"]: r for r in plan(t, a, "", pv, cache_only=True)}
+            shutil.rmtree(pv, ignore_errors=True)
+            assert not calls and set(shown) == {"Measured", "NoMedia"} and shown["Measured"]["new"] and a.unscanned == 1, (calls, shown, a.unscanned)
     finally:
         fm.grab_gray = real_grab  # type: ignore[assignment]
     print("vpx_dmd_fitter self-test passed")
